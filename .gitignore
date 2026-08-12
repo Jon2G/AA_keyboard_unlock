@@ -21,6 +21,11 @@ mono_crash.*
 [Dd]ebugPublic/
 [Rr]elease/
 [Rr]eleases/
+# Gradle flavor source overlays (not build output — must stay in git)
+!src/app/src/debug/
+!src/app/src/debug/**
+!src/app/src/release/
+!src/app/src/release/**
 x64/
 x86/
 [Ww][Ii][Nn]32/
