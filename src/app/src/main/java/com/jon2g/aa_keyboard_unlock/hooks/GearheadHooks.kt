@@ -64,24 +64,34 @@ object GearheadHooks {
     }
 
     private fun installHooks(ctx: HookContext) {
-        ModuleLog.install(
-            ModuleLog.Process.GH,
-            "enabled=${ModulePrefs.isEnabled()} debug=${ModulePrefs.isDebug()} " +
-                "pref=${ModulePrefs.lastPrefSource} build=${BuildConfig.BUILD_TYPE} pkg=${ctx.packageName}"
-        )
-        targets = GearheadSignatureDiscovery.discover(ctx)
-        hookSensorCallbacks(ctx)
-        hookLocationManager(ctx)
-        hookInputMethodFragment(ctx)
-        hookParkingAndAssistantSettings(ctx)
-        hookCarUiConstraints(ctx)
-        hookCarAppKeyboardGate(ctx)
-        hookMapsNativeSearchKeyboard(ctx)
-        ModuleLog.gearhead(
-            "GH-INSTALL",
-            "hooks installed for ${ctx.packageName} discoveryCache=${targets.fromCache}",
-            always = true
-        )
+        val profiler = StartupProfiler.begin(ModuleLog.Process.GH, ctx.processName)
+        try {
+            ModuleLog.install(
+                ModuleLog.Process.GH,
+                "enabled=${ModulePrefs.isEnabled()} debug=${ModulePrefs.isDebug()} " +
+                    "pref=${ModulePrefs.lastPrefSource} build=${BuildConfig.BUILD_TYPE} pkg=${ctx.packageName}"
+            )
+            targets = profiler.phase("discover_total") {
+                GearheadSignatureDiscovery.discover(ctx)
+            }
+            profiler.cacheResult = if (targets.fromCache) "HIT" else "MISS"
+            profiler.phase("hooks_install") {
+                hookSensorCallbacks(ctx)
+                hookLocationManager(ctx)
+                hookInputMethodFragment(ctx)
+                hookParkingAndAssistantSettings(ctx)
+                hookCarUiConstraints(ctx)
+                hookCarAppKeyboardGate(ctx)
+                hookMapsNativeSearchKeyboard(ctx)
+            }
+            ModuleLog.gearhead(
+                "GH-INSTALL",
+                "hooks installed for ${ctx.packageName} discoveryCache=${targets.fromCache}",
+                always = true
+            )
+        } finally {
+            StartupProfiler.finish(profiler)
+        }
     }
 
     private val sensorSpoofHook = object : MethodHook() {

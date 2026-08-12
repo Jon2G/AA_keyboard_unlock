@@ -55,11 +55,12 @@ object MapsCarUiStatePatches {
         val query = QUERY_RE.find(text)?.groupValues?.getOrNull(1) ?: ""
         val cursor = CURSOR_RE.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
         val hint = HINT_RE.find(text)?.groupValues?.getOrNull(1) ?: ""
-        val icon = readNonPrimitiveNonStringField(state)
-        val gemini = text.contains("isGeminiAnimationMicEnabled=true")
-
         ctor.isAccessible = true
         val params = ctor.parameterTypes
+        val iconParamType = if (params.size > 5) params[5] else null
+        val icon = readEmbeddedField(state, iconParamType)
+        val gemini = text.contains("isGeminiAnimationMicEnabled=true")
+
         val args = arrayOfNulls<Any?>(params.size)
         args[0] = query
         args[1] = cursor
@@ -82,13 +83,10 @@ object MapsCarUiStatePatches {
         return rebuilt
     }
 
-    private fun readNonPrimitiveNonStringField(state: Any): Any? {
+    private fun readEmbeddedField(state: Any, expectedType: Class<*>?): Any? {
+        if (expectedType == null) return null
         return state.javaClass.declaredFields.firstOrNull { field ->
-            !Modifier.isStatic(field.modifiers) &&
-                field.type != String::class.java &&
-                !field.type.isPrimitive &&
-                field.type != Boolean::class.java &&
-                field.type != java.lang.Boolean::class.java
+            !Modifier.isStatic(field.modifiers) && field.type == expectedType
         }?.let { field ->
             field.isAccessible = true
             runCatching { field.get(state) }.getOrNull()

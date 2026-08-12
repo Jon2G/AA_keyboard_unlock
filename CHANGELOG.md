@@ -4,6 +4,48 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-08-11
+
+Maps **26.33** on Android Auto **17.4**: shape-first discovery without startup ANR, heap-corruption fixes, and deferred cold scan.
+
+### Added
+
+- **`MapsBindingDiscovery`** — shape-based rek/IME/car-params/reh bindings; hooks use discovered `Method`/`Field` refs only
+- **`DiscoveryCache` schema v13–v15** — persists binding refs; v14 tightens tap/bind filters; **v15** invalidates caches after heap/ANR fixes
+- **`MAPS-DRIVE-012`** — voice-only path install summary (debug/logging builds)
+- **Maps APK archive scripts** — `pull-target-apk.sh`, `pull-maps-apk.sh`, `install-maps-apk.sh`, `maps-regression.sh`, `project-tmp.sh`
+- **`scripts/launch-android-auto-dhu.command`** — DHU launcher under `scripts/` (logs to project tmp)
+- **`StartupProfiler`** — debug/logging builds only; release uses no-op stub
+- **`scripts/triage_log.sh`** — startup profiling summary and slow-phase flags (≥1000ms)
+- Project rules/docs for version-independent discovery and ephemeral artifact paths (`.cursor/projects/AA_keyboard_unlock/`)
+
+### Changed
+
+- **Maps discovery/runtime** — letter-independent shape matchers for **26.31–26.33+**; no pinned obfuscated short names at hook time
+- **Cold discovery** — dex scan runs on a **background thread** after cache miss; Maps startup no longer blocks on full scan (fixes startup ANR)
+- **`DiscoveryCache` schema v12** — post-enrich payload; warm starts skip repeated gap-fill dex walks
+- Cache-complete **`enrichGaps` fast path** — skips string-anchor and dex gap-fill when cached payload is complete
+- **`MapsInstallProbe.probeDrivingStrings`** — debug/logging builds only
+- Removed duplicate search-tap hook in `MapsVoiceOnlyPathHooks` (tap → rek bind owned by `MapsHooks` only)
+- Car-params patch requires stable **`A`/`c`** bool fields — no first/second-bool heuristic on arbitrary types
+
+### Fixed
+
+- Maps startup **ANR** (`failed to complete startup`) when schema v15 cache miss ran full dex scan on the init thread
+- Maps **heap corruption** / GC abort (`klass pointer … 0`) — duplicate tap hooks, unsafe car-params bool writes, invalid rek bind/show, and stale tap return singleton caching
+- Maps multidex dex extract **`EACCES`** — use package `codeCacheDir` via `createPackageContext`
+- Pixel **XR stub types** (`com.android.extensions.xr.*`) crash during car-graph / header scoring — guard `Field.type` resolution
+- Redundant APK dex merge (~11× scan blowup) — skip merge when ClassLoader already has multidex
+- Redundant full dex rescan at `Application.onCreate` when discovery succeeded but cache could not persist — persist-only retry
+- Discovery cache unread during early `onPackageReady` when `Application` was null — `createPackageContext` fallback for warm cache HIT
+- UiState rebuild uses ctor param type for embedded icon field (not first arbitrary reference field)
+
+### Tested with
+
+- Android Auto **17.4.663004-release** (`174663004`)
+- Google Maps **26.31.00** (`1068538231`) and **26.33.00.961351034** (`1068728190`)
+- LSPosed API 102 (libxposed)
+
 ## [2.1.5] - 2026-07-31
 
 Fix shape-first discovery regressions on Android Auto **17.4** + Maps **26.31** (Maps car search QWERTY, Gearhead `:projection` stability).

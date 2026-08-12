@@ -2,7 +2,7 @@
 # Launch Android Auto Desktop Head Unit with the moving-sensors config.
 #
 # Prerequisites:
-#   - Phone connected via USB with USB debugging enabled
+#   - Phone connected via USB, TCP (wireless adb), or both
 #   - Android Auto developer mode enabled on the phone
 #
 # Usage:
@@ -35,7 +35,7 @@ fi
 echo "== AA Keyboard Unlock — DHU (moving config) =="
 echo "DHU dir:   $DHU_DIR"
 echo "Config:    $DHU_CONFIG"
-echo "Transport: USB (-u)"
+echo "Transport: ${DHU_TRANSPORT:-auto} (USB when usb: device listed, else adb tunnel)"
 echo ""
 
 prepare_dhu_session

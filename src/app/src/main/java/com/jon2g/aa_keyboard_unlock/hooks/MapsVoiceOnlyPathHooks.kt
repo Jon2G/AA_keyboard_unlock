@@ -55,12 +55,8 @@ object MapsVoiceOnlyPathHooks {
             )
             0
         }
-        hooked += runCatching {
-            hookSearchControllerTaps(xposed, targets.searchHeaderTaps)
-        }.getOrElse {
-            ModuleLog.maps("MAPS-DRIVE-012", "search taps failed: ${it.message}", always = true)
-            0
-        }
+        // Search tap → rek bind is owned by MapsHooks.hookSearchBarTap (openNativeKeyboard).
+        // A second hook on the same tapMethod corrupts heap (double invokeBind + param.result).
         hooked += runCatching {
             hookResIdStringRewrites(xposed, classLoader, targets)
         }.getOrElse {
@@ -388,6 +384,7 @@ object MapsVoiceOnlyPathHooks {
     private fun hookSearchControllerTaps(
         xposed: XposedInterface,
         taps: List<MapsSignatureDiscovery.SearchHeaderTap>,
+        targets: MapsSignatureDiscovery.DiscoveredTargets,
     ): Int {
         var hooked = 0
         val preferred = if (taps.size > 1) {
@@ -423,11 +420,14 @@ object MapsVoiceOnlyPathHooks {
                         }.getOrNull() ?: MapsSignatureDiscovery.findRekFieldOnHeader(header)?.second
                         if (rek == null) return
                         runCatching {
-                            Reflect.callMethod(rek, "d")
+                            val binding = targets.rekBindings.firstOrNull { it.overlayClass.isInstance(rek) }
+                                ?: MapsBindingDiscovery.bindingForOverlay(rek)
+                            MapsBindingDiscovery.invokeBind(rek, binding)
+                            val bindName = binding?.bindMethod?.name ?: "bind"
                             ModuleLog.maps(
                                 "MAPS-DRIVE-012",
                                 "${tap.headerClass.simpleName}.${tap.tapMethod.name}() " +
-                                    "forced rek.d() keyboard open",
+                                    "forced rek.$bindName() keyboard open",
                                 always = true
                             )
                             if (doneResult != null &&

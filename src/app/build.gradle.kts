@@ -47,10 +47,16 @@ android {
             signingConfigs.findByName("release")?.let { signingConfig = it }
         }
         create("logging") {
-            initWith(getByName("release"))
+            initWith(getByName("debug"))
             buildConfigField("boolean", "MODULE_DEBUG", "true")
             versionNameSuffix = "-log"
             signingConfigs.findByName("release")?.let { signingConfig = it }
+        }
+    }
+
+    sourceSets {
+        named("logging") {
+            java.srcDir("src/debug/java")
         }
     }
 

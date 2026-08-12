@@ -120,12 +120,6 @@ jobs:
 
           **Logging build:** \`aa-keyboard-unlock-${VERSION}-log.apk\` enables verbose MAPS-DRIVE traces in LSPosed log (for development / DHU capture). Same behavior otherwise.
 
-          ### Tested with
-
-          - Android Auto \`17.3\`
-          - Google Maps \`26.30\`
-          - LSPosed API 82
-
           ### What it unlocks
 
           - External app text fields (WhatsApp reply, messaging, etc.)
@@ -139,7 +133,17 @@ jobs:
           - Rooted device (Magisk or KernelSU) with LSPosed
           - Android Auto + Google Maps installed
 
-          See [README](https://github.com/${{ github.repository }}/blob/main/README.md) and [CHANGELOG](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md#210---2026-07-24) for v${VERSION} details.
+          ### First launch after install
+
+          Maps runs a one-time background discovery scan per Maps version (cache schema v15). Wait ~10–30s after first open before testing search tap; subsequent launches use the warm cache.
+
+          ### Tested with
+
+          - Android Auto \`17.4.663004-release\`
+          - Google Maps \`26.31\` / \`26.33\`
+          - LSPosed API 102 (libxposed)
+
+          See [CHANGELOG](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md#220---2026-08-11) for v${VERSION} details.
 
           ### Safety
 

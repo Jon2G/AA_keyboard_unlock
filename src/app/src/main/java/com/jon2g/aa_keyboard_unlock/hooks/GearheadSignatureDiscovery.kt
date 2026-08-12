@@ -135,19 +135,25 @@ object GearheadSignatureDiscovery {
     private var cached: DiscoveredTargets? = null
 
     fun discover(ctx: HookContext, force: Boolean = false): DiscoveredTargets {
+        val profiler = StartupProfiler.current()
         if (!force) {
-            cached?.let { return it }
+            cached?.let {
+                profiler?.cacheResult = "MEMO"
+                return it
+            }
         } else {
             cached = null
         }
 
-        val hostCtx = resolveHostContext()
+        val hostCtx = resolveCacheContext(ctx.packageName)
         val fingerprint = hostCtx?.let {
             DiscoveryCache.packageFingerprint(it, ctx.packageName)
         }
 
         if (!force && hostCtx != null && fingerprint != null) {
-            val payload = DiscoveryCache.load(hostCtx, DiscoveryCache.Namespace.GEARHEAD, fingerprint)
+            val payload = profiler?.phase("discover_cache") {
+                DiscoveryCache.load(hostCtx, DiscoveryCache.Namespace.GEARHEAD, fingerprint)
+            } ?: DiscoveryCache.load(hostCtx, DiscoveryCache.Namespace.GEARHEAD, fingerprint)
             if (payload != null) {
                 val resolved = resolveFromCache(ctx.classLoader, payload)
                 if (resolved != null && !resolved.isEffectivelyEmpty()) {
@@ -157,6 +163,7 @@ object GearheadSignatureDiscovery {
                         fingerprint,
                         payload.members.size,
                     )
+                    profiler?.cacheResult = "HIT"
                     cached = resolved
                     return resolved
                 }
@@ -175,6 +182,7 @@ object GearheadSignatureDiscovery {
                 )
             }
         } else if (fingerprint != null) {
+            profiler?.cacheResult = if (force) "MISS" else "DEFERRED"
             DiscoveryCache.logMiss(
                 ModuleLog.Process.GH,
                 DiscoveryCache.Namespace.GEARHEAD,
@@ -183,7 +191,10 @@ object GearheadSignatureDiscovery {
             )
         }
 
-        val scanned = scan(ctx)
+        if (profiler?.cacheResult == "unknown") {
+            profiler.cacheResult = "MISS"
+        }
+        val scanned = profiler?.phase("discover_scan") { scan(ctx) } ?: scan(ctx)
         cached = scanned
         if (hostCtx != null && fingerprint != null && !scanned.isEffectivelyEmpty()) {
             val payload = scanned.toCachePayload()
@@ -876,6 +887,20 @@ object GearheadSignatureDiscovery {
         apkPaths: List<String>,
         packageName: String? = null,
     ): List<Pair<String, DexFile>> {
+        val profiler = StartupProfiler.current()
+        if (profiler != null) {
+            return profiler.phase("discover_collect_dex") {
+                collectDexFilesImpl(classLoader, apkPaths, packageName)
+            }
+        }
+        return collectDexFilesImpl(classLoader, apkPaths, packageName)
+    }
+
+    private fun collectDexFilesImpl(
+        classLoader: ClassLoader,
+        apkPaths: List<String>,
+        packageName: String? = null,
+    ): List<Pair<String, DexFile>> {
         val out = mutableListOf<Pair<String, DexFile>>()
         val seen = mutableSetOf<Int>()
 
@@ -966,20 +991,31 @@ object GearheadSignatureDiscovery {
     }
 
     internal fun resolveDexCacheDir(subdir: String, packageName: String? = null): File? {
-        resolveHostContext()?.let { ctx ->
+        fun cacheDirFor(ctx: Context): File? {
             val base = ctx.codeCacheDir ?: ctx.cacheDir ?: ctx.filesDir
             return File(base, subdir).apply { mkdirs() }
         }
+        resolveHostContext()?.let { return cacheDirFor(it) }
         val pkg = packageName ?: return null
-        val filesDir = File("/data/user/0/$pkg/files")
-        if (!filesDir.exists() && !filesDir.mkdirs()) return null
-        return File(filesDir, subdir).apply { mkdirs() }
+        resolveCacheContext(pkg)?.let { return cacheDirFor(it) }
+        return null
     }
 
     fun resolveHostContext(): Context? {
         return runCatching {
             val at = Class.forName("android.app.ActivityThread")
             Reflect.callStaticMethod(at, "currentApplication") as? Context
+        }.getOrNull()
+    }
+
+    /** Application may be null during early [onPackageReady]; package context still reaches app prefs. */
+    fun resolveCacheContext(packageName: String): Context? {
+        resolveHostContext()?.let { return it }
+        return runCatching {
+            val atClass = Class.forName("android.app.ActivityThread")
+            val thread = Reflect.callStaticMethod(atClass, "currentActivityThread")
+            val sysCtx = Reflect.callMethod(thread, "getSystemContext") as Context
+            sysCtx.createPackageContext(packageName, Context.CONTEXT_INCLUDE_CODE)
         }.getOrNull()
     }
 }

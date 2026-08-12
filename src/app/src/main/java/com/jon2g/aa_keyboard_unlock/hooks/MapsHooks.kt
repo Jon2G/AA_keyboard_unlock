@@ -42,9 +42,6 @@ object MapsHooks {
     @Volatile
     private var imeReceiverRegistered = false
 
-    @Volatile
-    private var blhxSingleton: Any? = null
-
     /** Latest rek overlay (rel) for native keyboard bind/show. */
     @Volatile
     private var lastRek: WeakReference<Any>? = null
@@ -64,6 +61,12 @@ object MapsHooks {
 
     @Volatile
     private var discoveryRetried = false
+
+    @Volatile
+    private var deferredDiscoveryStarted = false
+
+    @Volatile
+    private var signatureHooksInstalled = false
 
     private val mapsMicVoiceActive = ThreadLocal<Boolean>()
 
@@ -87,16 +90,60 @@ object MapsHooks {
     private fun hooksActive(): Boolean = MapsCarContext.shouldApplyBehavioralHooks()
 
     private fun installHooks(ctx: HookContext) {
-        storedCtx = ctx
-        mapsClassLoader = ctx.classLoader
-        ModuleLog.install(
-            ModuleLog.Process.MAPS,
-            "enabled=${ModulePrefs.isEnabled()} debug=${ModulePrefs.isDebug()} " +
-                "pref=${ModulePrefs.lastPrefSource} build=${BuildConfig.BUILD_TYPE} " +
-                "pkg=${ctx.packageName} process=${ctx.processName}"
-        )
-        MapsInstallProbe.resolveAtInstall(ctx)
-        targets = MapsSignatureDiscovery.discover(ctx)
+        val profiler = StartupProfiler.begin(ModuleLog.Process.MAPS, ctx.processName)
+        try {
+            storedCtx = ctx
+            mapsClassLoader = ctx.classLoader
+            ModuleLog.install(
+                ModuleLog.Process.MAPS,
+                "enabled=${ModulePrefs.isEnabled()} debug=${ModulePrefs.isDebug()} " +
+                    "pref=${ModulePrefs.lastPrefSource} build=${BuildConfig.BUILD_TYPE} " +
+                    "pkg=${ctx.packageName} process=${ctx.processName}"
+            )
+            MapsInstallProbe.resolveAtInstall(ctx)
+            targets = profiler.phase("discover_total") {
+                MapsSignatureDiscovery.discover(ctx, allowScan = false)
+            }
+            if (profiler.cacheResult == "unknown") {
+                profiler.cacheResult = when {
+                    MapsSignatureDiscovery.needsPersistRetry() -> "DEFERRED"
+                    targets.fromCache -> "HIT"
+                    targets.isEffectivelyEmpty() -> "DEFERRED"
+                    else -> "MISS"
+                }
+            }
+            if (targets.isEffectivelyEmpty()) {
+                hookLazyImeReceiverRegistration(ctx)
+                scheduleBackgroundDiscovery(ctx)
+                ModuleLog.maps(
+                    "MAPS-DRIVE-010",
+                    "Maps startup continuing — signature hooks pending background scan",
+                    always = true,
+                )
+            } else {
+                profiler.phase("hooks_install") {
+                    installSignatureHooks(ctx)
+                }
+                profiler.phase("install_probe") {
+                    MapsInstallProbe.run(ctx, installAudit, targets)
+                }
+                signatureHooksInstalled = true
+                ModuleLog.maps("MAPS-INSTALL", "hooks installed for ${ctx.processName}", always = true)
+            }
+        } catch (error: Throwable) {
+            ModuleLog.maps(
+                "MAPS-DRIVE-010",
+                "installHooks failed: ${error.javaClass.simpleName}: ${error.message}",
+                always = true,
+            )
+            runCatching { hookLazyImeReceiverRegistration(ctx) }
+        } finally {
+            StartupProfiler.finish(profiler)
+        }
+    }
+
+    private fun installSignatureHooks(ctx: HookContext) {
+        if (signatureHooksInstalled) return
         hookDrivingHintResolver(ctx)
         hookHeaderUiState(ctx)
         hookDistractionState(ctx)
@@ -111,50 +158,73 @@ object MapsHooks {
         hookVoiceOnlyPath(ctx)
         hookProjectedUiLifecycle(ctx)
         hookLazyImeReceiverRegistration(ctx)
-        MapsInstallProbe.run(ctx, installAudit, targets)
-        ModuleLog.maps("MAPS-INSTALL", "hooks installed for ${ctx.processName}", always = true)
+    }
+
+    private fun scheduleBackgroundDiscovery(ctx: HookContext) {
+        if (deferredDiscoveryStarted) return
+        deferredDiscoveryStarted = true
+        Thread({
+            try {
+                ModuleLog.maps("MAPS-DRIVE-010", "background dex scan starting", always = true)
+                val discovered = MapsSignatureDiscovery.discover(ctx, force = true)
+                Handler(Looper.getMainLooper()).post {
+                    completeDeferredDiscovery(ctx, discovered)
+                }
+            } catch (error: Throwable) {
+                ModuleLog.maps(
+                    "MAPS-DRIVE-010",
+                    "background dex scan failed: ${error.javaClass.simpleName}: ${error.message}",
+                    always = true,
+                )
+            }
+        }, "aa-ku-maps-discover").start()
+    }
+
+    private fun completeDeferredDiscovery(ctx: HookContext, discovered: MapsSignatureDiscovery.DiscoveredTargets) {
+        if (signatureHooksInstalled) return
+        targets = discovered
+        if (discovered.isEffectivelyEmpty()) {
+            ModuleLog.maps("MAPS-DRIVE-010", "background scan found no primary targets", always = true)
+            return
+        }
+        runCatching {
+            installSignatureHooks(ctx)
+            MapsInstallProbe.run(ctx, installAudit, targets)
+            signatureHooksInstalled = true
+            ModuleLog.maps("MAPS-INSTALL", "deferred hooks installed for ${ctx.processName}", always = true)
+        }.onFailure { error ->
+            ModuleLog.maps(
+                "MAPS-DRIVE-010",
+                "deferred hook install failed: ${error.javaClass.simpleName}: ${error.message}",
+                always = true,
+            )
+        }
     }
 
     private fun retryDiscoveryIfEmpty(app: Application) {
         if (discoveryRetried) return
         val ctx = storedCtx ?: return
-        if (!targets.isEffectivelyEmpty()) return
-        discoveryRetried = true
-        ModuleLog.maps(
-            "MAPS-DRIVE-010",
-            "retrying signature scan after Application.onCreate classLoader=${app.classLoader.javaClass.simpleName}",
-            always = true
-        )
-        MapsSignatureDiscovery.invalidate()
-        targets = MapsSignatureDiscovery.discover(ctx, force = true)
-        if (targets.isEffectivelyEmpty()) {
-            ModuleLog.maps("MAPS-DRIVE-010", "retry scan still found no primary targets", always = true)
+        if (MapsSignatureDiscovery.needsPersistRetry() && ::targets.isInitialized && !targets.isEffectivelyEmpty()) {
+            discoveryRetried = true
+            StartupProfiler.current()?.markRetry("persist")
+            ModuleLog.maps(
+                "MAPS-DRIVE-010",
+                "persisting discovery cache after Application.onCreate " +
+                    "classLoader=${app.classLoader.javaClass.simpleName}",
+                always = true,
+            )
+            MapsSignatureDiscovery.persistPending(ctx, targets)
             return
         }
-        installDynamicHooks(ctx)
-        MapsInstallProbe.run(ctx, installAudit, targets)
-    }
-
-    private fun installDynamicHooks(ctx: HookContext) {
-        if (installAudit.kurHintHooks == 0 && targets.hintMethods.isNotEmpty()) hookDrivingHintResolver(ctx)
-        if (installAudit.qhfTapHooks == 0 && targets.searchHeaderTaps.isNotEmpty()) {
-            hookSearchHeaderRekCache(ctx)
-            hookSearchBarTap(ctx)
-        }
-        if (targets.rekOverlayTypes.isNotEmpty()) hookRekCache(ctx)
-        if (installAudit.snpHooks == 0 && targets.carImeTypes.isNotEmpty()) hookSnpNativePath(ctx)
-        if (installAudit.trtHooks == 0 && targets.keyboardRestrictedMethods.isNotEmpty()) hookTrtDrivingFlags(ctx)
-        if (installAudit.carParamsHooks == 0 && targets.carParameterMethods.isNotEmpty()) {
-            hookCarParametersKeyboardFlag(ctx)
-        }
-        if (installAudit.voiceBypassHooks == 0 && targets.voiceBypassMethods.isNotEmpty()) {
-            hookMapsVoiceBypass(ctx)
-        }
-        if (targets.headerRestrictionConstructors.isNotEmpty()) {
-            hookHeaderUiState(ctx)
-            hookDistractionState(ctx)
-        }
-        if (installAudit.voiceOnlyPathHooks == 0) hookVoiceOnlyPath(ctx)
+        if (signatureHooksInstalled || !targets.isEffectivelyEmpty()) return
+        discoveryRetried = true
+        StartupProfiler.current()?.markRetry("rescan")
+        ModuleLog.maps(
+            "MAPS-DRIVE-010",
+            "scheduling background scan after Application.onCreate",
+            always = true,
+        )
+        scheduleBackgroundDiscovery(ctx)
     }
 
     private fun hookVoiceOnlyPath(ctx: HookContext) {
@@ -186,7 +256,10 @@ object MapsHooks {
             if (installed) hooked++
         }
         installAudit.kurHintHooks = hooked
-        installAudit.kurHasAj = targets.hintMethods.any { it.name == "aJ" }
+        installAudit.kurHasAj = targets.hintMethods.any { method ->
+            method.parameterCount >= 5 &&
+                method.parameterTypes.getOrNull(1) == Boolean::class.javaPrimitiveType
+        }
         if (hooked == 0) {
             log("WARN no hint resolver hooked — signature scan found ${targets.hintMethods.size} candidates")
             ModuleLog.maps(
@@ -324,6 +397,13 @@ object MapsHooks {
     private fun hookRekCache(ctx: HookContext) {
         var hooked = 0
         for (rekType in targets.rekOverlayTypes) {
+            val binding = targets.rekBindings.firstOrNull { it.overlayClass == rekType }
+                ?: MapsBindingDiscovery.discoverRekOverlayBindingForType(rekType)
+            val bindName = binding?.bindMethod?.name
+            if (bindName == null) {
+                debug("rek cache ${rekType.name} skipped — no bind method")
+                continue
+            }
             runCatching {
                 HookChains.hookAllConstructors(xposed, rekType, object : MethodHook() {
                     override fun afterHookedMethod(param: HookParam) {
@@ -332,11 +412,11 @@ object MapsHooks {
                         debugEntry("${rekType.simpleName} constructed — cached rek")
                     }
                 })
-                val bindHandles = HookChains.hookAllMethods(xposed, rekType, "d", object : MethodHook() {
+                val bindHandles = HookChains.hookAllMethods(xposed, rekType, bindName, object : MethodHook() {
                     override fun beforeHookedMethod(param: HookParam) {
                         if (!hooksActive()) return
                         lastRek = WeakReference(param.thisObject)
-                        debugEntry("${rekType.simpleName}.d() cached rek overlay")
+                        debugEntry("${rekType.simpleName}.$bindName() cached rek overlay")
                     }
                 })
                 if (bindHandles.isNotEmpty()) hooked++
@@ -377,15 +457,20 @@ object MapsHooks {
 
     private fun hookSnpNativePath(ctx: HookContext) {
         var hooked = 0
-        for (snpType in targets.carImeTypes) {
-            for (methodName in listOf("j", "k")) {
-                val handles = HookChains.hookAllMethods(xposed, snpType, methodName, object : MethodHook() {
+        val bindings = if (::targets.isInitialized && targets.carImeBindings.isNotEmpty()) {
+            targets.carImeBindings
+        } else {
+            targets.carImeTypes.mapNotNull { MapsBindingDiscovery.discoverCarImeBinding(it) }
+        }
+        for (binding in bindings) {
+            for (method in listOf(binding.bindMethod, binding.showMethod)) {
+                val handles = HookChains.hookAllMethods(xposed, binding.controllerClass, method.name, object : MethodHook() {
                     override fun beforeHookedMethod(param: HookParam) {
                         if (!hooksActive()) return
                         lastSnp = WeakReference(param.thisObject)
                         ModuleLog.maps(
                             "MAPS-003",
-                            "${snpType.simpleName}.$methodName() native car IME path",
+                            "${binding.controllerClass.simpleName}.${method.name}() native car IME path",
                             always = true
                         )
                     }
@@ -395,9 +480,9 @@ object MapsHooks {
         }
         installAudit.snpHooks = hooked
         if (hooked > 0) {
-            log("Hooked car IME j/k x$hooked (signature)")
+            log("Hooked car IME bind/show x$hooked (signature)")
         } else {
-            log("WARN no car IME j/k hooked")
+            log("WARN no car IME bind/show hooked")
         }
     }
 
@@ -445,6 +530,14 @@ object MapsHooks {
                         ModuleLog.maps("MAPS-004", "search tap rek field null on ${tap.headerClass.simpleName}", always = true)
                         return
                     }
+                    if (!isRekLike(rek)) {
+                        ModuleLog.maps(
+                            "MAPS-004",
+                            "search tap rek rejected type ${rek.javaClass.name}",
+                            always = true
+                        )
+                        return
+                    }
                     ModuleLog.maps(
                         "MAPS-001",
                         "${tap.headerClass.simpleName}.${tap.tapMethod.name}() — native rek.d keyboard",
@@ -470,9 +563,9 @@ object MapsHooks {
                 log("Hooked ${tap.headerClass.simpleName}.${tap.tapMethod.name}() rekField=${tap.rekFieldName}")
                 hookedL++
             }.onFailure { log("tap hook ${tap.headerClass.simpleName}.l failed: ${it.message}") }
-            for (methodName in listOf("k", "i")) {
+            for (micMethod in MapsBindingDiscovery.findMicPassthroughMethods(tap.headerClass, tap.tapMethod)) {
                 runCatching {
-                    HookChains.hookAllMethods(xposed, tap.headerClass, methodName, micPassthrough)
+                    HookChains.hookMethod(xposed, micMethod, micPassthrough)
                 }
             }
         }
@@ -541,21 +634,20 @@ object MapsHooks {
     }
 
     private fun patchCarParamsFlags(carParams: Any) {
+        val patch = targets.carParamsPatches.firstOrNull { it.paramsClass.isInstance(carParams) }
+            ?: return
         runCatching {
-            for (field in carParams.javaClass.declaredFields) {
-                if (Modifier.isStatic(field.modifiers)) continue
-                if (field.type != Boolean::class.javaPrimitiveType && field.type != Boolean::class.java) continue
-                field.isAccessible = true
-                when (field.name) {
-                    "A" -> if (!field.getBoolean(carParams)) {
-                        field.setBoolean(carParams, true)
-                        debug("carParams.A forced true")
-                    }
-                    "c" -> if (field.getBoolean(carParams)) {
-                        field.setBoolean(carParams, false)
-                        debug("carParams.c forced false")
-                    }
-                }
+            val trueField = carParams.javaClass.getDeclaredField(patch.forceTrueField)
+            trueField.isAccessible = true
+            if (!trueField.getBoolean(carParams)) {
+                trueField.setBoolean(carParams, true)
+                debug("carParams.${patch.forceTrueField} forced true")
+            }
+            val falseField = carParams.javaClass.getDeclaredField(patch.forceFalseField)
+            falseField.isAccessible = true
+            if (falseField.getBoolean(carParams)) {
+                falseField.setBoolean(carParams, false)
+                debug("carParams.${patch.forceFalseField} forced false")
             }
         }.onFailure { debug("carParams flag patch failed: ${it.message}") }
     }
@@ -832,11 +924,13 @@ object MapsHooks {
 
     private fun prepareNativeKeyboardBind() {
         resolveRek()?.let { rek ->
+            val binding = rekBindingFor(rek)
             runCatching {
-                Reflect.callMethod(rek, "d")
-                ModuleLog.maps("MAPS-002", "PREPARE rek.d() native keyboard bind", always = true)
+                MapsBindingDiscovery.invokeBind(rek, binding)
+                val bindName = binding?.bindMethod?.name ?: "bind"
+                ModuleLog.maps("MAPS-002", "PREPARE rek.$bindName() native keyboard bind", always = true)
             }.onFailure {
-                ModuleLog.maps("MAPS-004", "PREPARE rek.d() failed: ${it.message}", always = true)
+                ModuleLog.maps("MAPS-004", "PREPARE rek bind failed: ${it.message}", always = true)
             }
             invokeSnpBindIfPresent()
             return
@@ -847,23 +941,38 @@ object MapsHooks {
 
     private fun invokeSnpBindIfPresent() {
         lastSnp?.get()?.let { snp ->
+            val binding = carImeBindingFor(snp) ?: return@let
             runCatching {
-                Reflect.callMethod(snp, "j")
-                ModuleLog.maps("MAPS-003", "snp.j() bind car input", always = true)
+                binding.bindMethod.isAccessible = true
+                when (binding.bindMethod.parameterCount) {
+                    0 -> binding.bindMethod.invoke(snp)
+                    else -> binding.bindMethod.invoke(snp, null)
+                }
+                ModuleLog.maps(
+                    "MAPS-003",
+                    "${binding.controllerClass.simpleName}.${binding.bindMethod.name}() bind car input",
+                    always = true
+                )
             }.onFailure {
-                ModuleLog.maps("MAPS-004", "snp.j() failed: ${it.message}", always = true)
+                ModuleLog.maps("MAPS-004", "car IME bind failed: ${it.message}", always = true)
             }
         }
     }
 
     private fun invokeSnpShowIfPresent(): Boolean {
         lastSnp?.get()?.let { snp ->
+            val binding = carImeBindingFor(snp) ?: return false
             return runCatching {
-                Reflect.callMethod(snp, "k")
-                ModuleLog.maps("MAPS-003", "snp.k() show car IME", always = true)
+                binding.showMethod.isAccessible = true
+                binding.showMethod.invoke(snp)
+                ModuleLog.maps(
+                    "MAPS-003",
+                    "${binding.controllerClass.simpleName}.${binding.showMethod.name}() show car IME",
+                    always = true
+                )
                 true
             }.getOrElse {
-                ModuleLog.maps("MAPS-004", "snp.k() failed: ${it.message}", always = true)
+                ModuleLog.maps("MAPS-004", "car IME show failed: ${it.message}", always = true)
                 false
             }
         }
@@ -1027,9 +1136,8 @@ object MapsHooks {
         cacheRekFromQhf(obj)?.let { rek ->
             if (rekOwnsEditText(rek, editText)) return rek
         }
-        runCatching {
-            val fieldB = Reflect.getObjectField(obj, "b")
-            if (fieldB != null && isRekLike(fieldB) && rekOwnsEditText(fieldB, editText)) return fieldB
+        MapsSignatureDiscovery.findRekFieldOnHeader(obj)?.let { (_, opener) ->
+            if (isRekLike(opener) && rekOwnsEditText(opener, editText)) return opener
         }
         if (obj is View) return null
         for (field in obj.javaClass.declaredFields) {
@@ -1045,7 +1153,9 @@ object MapsHooks {
     }
 
     private fun rekOwnsEditText(rek: Any, editText: View): Boolean {
-        return runCatching { Reflect.callMethod(rek, "f") == editText }.getOrDefault(false)
+        val binding = rekBindingFor(rek)
+        val anchor = MapsBindingDiscovery.viewAnchor(rek, binding)
+        return anchor == editText
     }
 
     private fun discoverQhfHeader(root: Any): Any? = scanForQhf(root, depth = 0, maxDepth = 7)
@@ -1077,11 +1187,11 @@ object MapsHooks {
      */
     private fun tryStockSearchTapPath(bindOnly: Boolean): Boolean {
         val header = discoverSearchHeaderFromActivities() ?: return false
-        val tap = selectSearchHeaderTap(header)
-        val tapName = tap?.tapMethod?.name ?: "l"
+        val tap = selectSearchHeaderTap(header) ?: return false
+        val tapName = tap.tapMethod.name
         return runCatching {
             ModuleLog.maps("MAPS-001", "reflective ${header.javaClass.simpleName}.$tapName() search tap", always = true)
-            tap?.rekFieldName?.let { fieldName ->
+            tap.rekFieldName.let { fieldName ->
                 runCatching { Reflect.getObjectField(header, fieldName) }.getOrNull()?.let { opener ->
                     openNativeKeyboard(opener, showCarImeOverlay = !bindOnly)
                     return true
@@ -1179,51 +1289,51 @@ object MapsHooks {
      *   Car-search header taps must pass false — that path only needs d() + skip original.
      */
     private fun openNativeKeyboard(rek: Any, showCarImeOverlay: Boolean = true) {
+        if (!isRekLike(rek)) {
+            ModuleLog.maps("MAPS-004", "openNativeKeyboard rejected ${rek.javaClass.name}", always = true)
+            return
+        }
         lastRek = WeakReference(rek)
+        val binding = rekBindingFor(rek)
         runCatching {
-            Reflect.callMethod(rek, "d")
-            ModuleLog.maps("MAPS-002", "rek.d() native keyboard bind", always = true)
+            MapsBindingDiscovery.invokeBind(rek, binding)
+            val bindName = binding?.bindMethod?.name ?: MapsBindingDiscovery.findBindMethod(rek.javaClass)?.name ?: "bind"
+            ModuleLog.maps("MAPS-002", "rek.$bindName() native keyboard bind", always = true)
         }.onFailure {
-            ModuleLog.maps("MAPS-004", "rek.d() failed: ${it.message}", always = true)
+            ModuleLog.maps("MAPS-004", "rek bind failed: ${it.message}", always = true)
             return
         }
         if (!showCarImeOverlay) {
-            ModuleLog.maps("MAPS-002", "rek.d() bind-only (skip reh.b)", always = true)
+            ModuleLog.maps("MAPS-002", "rek bind-only (skip IME show)", always = true)
             return
         }
-        if (rek.javaClass.isInterface || !hasViewAnchor(rek)) {
-            ModuleLog.maps("MAPS-002", "rek.d() bind-only (no View anchor / interface)", always = true)
+        if (rek.javaClass.isInterface || !hasViewAnchor(rek, binding)) {
+            ModuleLog.maps("MAPS-002", "rek bind-only (no View anchor / interface)", always = true)
             return
         }
         invokeSnpBindIfPresent()
-        scheduleShowCarIme(rek)
+        scheduleShowCarIme(rek, binding)
     }
 
-    private fun hasViewAnchor(rek: Any): Boolean {
-        if (runCatching { Reflect.callMethod(rek, "f") as? View }.getOrNull() != null) return true
+    private fun hasViewAnchor(rek: Any, binding: MapsBindingDiscovery.RekOverlayBinding? = rekBindingFor(rek)): Boolean {
+        if (MapsBindingDiscovery.viewAnchor(rek, binding) != null) return true
         return rek.javaClass.declaredFields.any {
             !Modifier.isStatic(it.modifiers) && View::class.java.isAssignableFrom(it.type)
         }
     }
 
-    private fun scheduleShowCarIme(rek: Any) {
+    private fun scheduleShowCarIme(rek: Any, binding: MapsBindingDiscovery.RekOverlayBinding? = rekBindingFor(rek)) {
         val showIme = Runnable {
             if (invokeSnpShowIfPresent()) return@Runnable
-            runCatching {
-                val reh = findRehController(rek)
-                    ?: throw IllegalStateException("no reh on ${rek.javaClass.name}")
-                Reflect.callMethod(reh, "b")
-                ModuleLog.maps("MAPS-003", "reh.b() native car IME show", always = true)
-            }.onFailure {
-                ModuleLog.maps("MAPS-004", "reh.b() failed: ${it.message}", always = true)
+            val rehBinding = rehBindingFor(rek)
+            if (MapsBindingDiscovery.invokeRehShow(rek, rehBinding)) {
+                val showName = rehBinding?.showMethod?.name ?: "show"
+                ModuleLog.maps("MAPS-003", "reh.$showName() native car IME show", always = true)
+            } else {
+                ModuleLog.maps("MAPS-004", "reh show failed on ${rek.javaClass.name}", always = true)
             }
         }
-        val anchor = runCatching { Reflect.callMethod(rek, "f") as? View }.getOrNull()
-            ?: runCatching {
-                val field = rek.javaClass.declaredFields.firstOrNull { it.type == View::class.java }
-                field?.isAccessible = true
-                field?.get(rek) as? View
-            }.getOrNull()
+        val anchor = MapsBindingDiscovery.viewAnchor(rek, binding)
         if (anchor != null) {
             anchor.post(showIme)
         } else {
@@ -1232,35 +1342,18 @@ object MapsHooks {
     }
 
     private fun findRehController(overlay: Any): Any? {
-        runCatching {
-            val reh = Reflect.getObjectField(overlay, "c")
-            if (reh != null) return reh
-        }
-        for (field in overlay.javaClass.declaredFields) {
-            if (field.type.isPrimitive) continue
-            runCatching {
-                field.isAccessible = true
-                val value = field.get(overlay) ?: return@runCatching
-                if (value.javaClass.methods.any { it.name == "b" && it.parameterTypes.isEmpty() }) {
-                    return value
-                }
-            }
-        }
-        return null
+        val binding = rehBindingFor(overlay) ?: return null
+        return runCatching {
+            val field = overlay.javaClass.getDeclaredField(binding.controllerFieldName)
+            field.isAccessible = true
+            field.get(overlay)
+        }.getOrNull()
     }
 
     private fun blhxDone(classLoader: ClassLoader, returnType: Class<*>? = null): Any? {
-        blhxSingleton?.let { cached ->
-            if (returnType == null || returnType.isInstance(cached)) return cached
-        }
-        // Prefer the hooked method's return type singleton (e.g. unit/done). Never require a
-        // fixed short name — R8 renames these freely across Maps builds.
+        // Resolve per tap — never cache live singletons across types (GC heap corruption).
         if (returnType != null && returnType != Void.TYPE && returnType != Void::class.java) {
-            val fromReturn = unitSingleton(returnType)
-            if (fromReturn != null) {
-                blhxSingleton = fromReturn
-                return fromReturn
-            }
+            return unitSingleton(returnType)
         }
         return null
     }
@@ -1292,5 +1385,23 @@ object MapsHooks {
 
     private fun log(message: String) {
         ModuleLog.maps("HOOK", message, always = true)
+    }
+
+    private fun rekBindingFor(rek: Any): MapsBindingDiscovery.RekOverlayBinding? {
+        if (!::targets.isInitialized) return MapsBindingDiscovery.bindingForOverlay(rek)
+        return targets.rekBindings.firstOrNull { it.overlayClass.isInstance(rek) }
+            ?: MapsBindingDiscovery.bindingForOverlay(rek)
+    }
+
+    private fun rehBindingFor(rek: Any): MapsBindingDiscovery.RehShowBinding? {
+        if (!::targets.isInitialized) return MapsBindingDiscovery.discoverRehShowBinding(rek.javaClass)
+        return targets.rehShowBindings.firstOrNull { it.overlayClass.isInstance(rek) }
+            ?: MapsBindingDiscovery.discoverRehShowBinding(rek.javaClass)
+    }
+
+    private fun carImeBindingFor(snp: Any): MapsBindingDiscovery.CarImeBinding? {
+        if (!::targets.isInitialized) return MapsBindingDiscovery.discoverCarImeBinding(snp.javaClass)
+        return targets.carImeBindings.firstOrNull { it.controllerClass.isInstance(snp) }
+            ?: MapsBindingDiscovery.discoverCarImeBinding(snp.javaClass)
     }
 }

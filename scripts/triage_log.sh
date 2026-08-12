@@ -36,7 +36,36 @@ section "Gearhead keyboard unlock (external Car apps)"
 grep -E 'xcu\.h|xdl\.d|xdb\.onStart|forced c=false|gxy\.d\(\)|lgz\.a\(\) forced true' "$LOG" | tail -10 || echo "(none)"
 
 section "Maps driving instrumentation (logging build required)"
-grep -E 'MAPS-DRIVE-00[0-9]|MAPS-DRIVE-01[01]|MAPS-DRIVE-020' "$LOG" | tail -25 || echo "(none — install logging APK and reopen Maps)"
+grep -E 'MAPS-DRIVE-00[0-9]|MAPS-DRIVE-01[0-2]|MAPS-DRIVE-020' "$LOG" | tail -30 || echo "(none — install logging APK and reopen Maps)"
+
+drive_010_empty=$(grep -c 'MAPS-DRIVE-010.*WARN signature scan found no primary targets' "$LOG" 2>/dev/null || true)
+drive_011_headers=$(grep -c 'MAPS-DRIVE-011.*search header taps:' "$LOG" 2>/dev/null || true)
+drive_012=$(grep -c 'MAPS-DRIVE-012.*bindings' "$LOG" 2>/dev/null || true)
+maps_004_bind=$(grep -c 'MAPS-004.*rek.*bind failed\|MAPS-004.*rek bind failed' "$LOG" 2>/dev/null || true)
+dex_eacces=$(grep -c 'apk dex extract failed.*EACCES\|Permission denied' "$LOG" 2>/dev/null || true)
+
+section "Startup profiling (debug / logging build)"
+startup_lines=$(grep -E '\[(STARTUP-001|GH-STARTUP-001)\]' "$LOG" 2>/dev/null || true)
+if [[ -n "$startup_lines" ]]; then
+  echo "$startup_lines" | tail -10
+  slow_startup=$(echo "$startup_lines" | grep -E 'total=[0-9]{4,}ms|discover=[0-9]{4,}ms|scan=[1-9][0-9]{3,}ms' || true)
+  if [[ -n "$slow_startup" ]]; then
+    echo ""
+    echo "WARN: slow startup phase(s) detected (>=1000ms):"
+    echo "$slow_startup" | tail -5
+    warn=$((warn + 1))
+  fi
+  warm_hits=$(echo "$startup_lines" | grep -c 'cache=HIT\|cache=MEMO' || true)
+  cold_miss=$(echo "$startup_lines" | grep -c 'cache=MISS\|cache=DEFERRED' || true)
+  echo ""
+  echo "Startup samples: cache_hit_or_memo=${warm_hits:-0} miss_or_deferred=${cold_miss:-0}"
+  fast_enrich=$(echo "$startup_lines" | grep -c 'enrich_fast_path=yes' || true)
+  if [[ "${fast_enrich:-0}" -gt 0 ]]; then
+    echo "INFO: enrich fast path used x$fast_enrich"
+  fi
+else
+  echo "(none — install debug or logging APK and relaunch Maps/Gearhead)"
+fi
 
 count_in_log() {
   local pattern="$1"
@@ -58,6 +87,35 @@ if grep -q '\[MAPS-INSTALL\]' "$LOG"; then
   pass=$((pass + 1))
 else
   echo "FAIL: no [MAPS-INSTALL] — scope Maps in LSPosed"
+  fail=$((fail + 1))
+fi
+
+if [[ "${drive_010_empty:-0}" -gt 0 ]]; then
+  echo "FAIL: MAPS-DRIVE-010 empty discovery — no primary targets (x$drive_010_empty)"
+  fail=$((fail + 1))
+elif [[ "${drive_011_headers:-0}" -gt 0 ]]; then
+  echo "PASS: MAPS-DRIVE-011 search header taps discovered (x$drive_011_headers)"
+  pass=$((pass + 1))
+  grep 'MAPS-DRIVE-011.*search header taps:' "$LOG" | tail -1
+elif grep -q 'MAPS-DRIVE-010.*signature scan' "$LOG"; then
+  echo "WARN: signature scan ran but no MAPS-DRIVE-011 header taps — check dex merge / schema"
+  warn=$((warn + 1))
+fi
+
+if [[ "${drive_012:-0}" -gt 0 ]]; then
+  echo "PASS: MAPS-DRIVE-012 binding summary present (x$drive_012)"
+  pass=$((pass + 1))
+  grep 'MAPS-DRIVE-012.*bindings' "$LOG" | tail -1
+fi
+
+if [[ "${maps_004_bind:-0}" -gt 0 ]]; then
+  echo "FAIL: MAPS-004 rek bind failed (x$maps_004_bind)"
+  fail=$((fail + 1))
+  grep 'MAPS-004.*bind failed' "$LOG" | tail -3
+fi
+
+if [[ "${dex_eacces:-0}" -gt 0 ]]; then
+  echo "FAIL: dex extract permission denied (x$dex_eacces) — discovery scan incomplete"
   fail=$((fail + 1))
 fi
 

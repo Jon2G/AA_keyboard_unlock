@@ -3,7 +3,7 @@
 LSPosed module that unlocks the Android Auto on-screen keyboard while driving by spoofing stopped/parked vehicle state and bypassing keyboard restriction gates in Android Auto and Google Maps.
 
 **Package:** `com.jon2g.aa_keyboard_unlock`  
-**Tested with:** Android Auto `17.1.662404-release`
+**Tested with:** Android Auto **17.4.663004-release** + Google Maps **26.31** / **26.33**
 
 ## What it unlocks
 
@@ -121,9 +121,10 @@ Validation checklist: [docs/dhu_validation.md](docs/dhu_validation.md)
 
 | Component | Version |
 |-----------|---------|
-| Android Auto | 17.1.662404-release |
-| Module | 2.0.1 |
-| LSPosed API | 82 |
+| Android Auto | 17.4.663004-release (also 17.3, 17.1 in earlier releases) |
+| Google Maps | 26.31.00, 26.33.00.961351034 (26.30 on 2.1.x) |
+| Module | 2.2.0 |
+| LSPosed API | 102 (libxposed) |
 
 AA updates may change obfuscated class names. If hooks stop working after an AA update, re-run jadx against the new gearhead APK and update [docs/gearhead_hook_targets.md](docs/gearhead_hook_targets.md).
 

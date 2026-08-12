@@ -2,6 +2,7 @@ package com.jon2g.aa_keyboard_unlock.hooks
 
 import android.app.Application
 import android.content.Context
+import com.jon2g.aa_keyboard_unlock.BuildConfig
 import com.jon2g.aa_keyboard_unlock.ModuleLog
 import com.jon2g.aa_keyboard_unlock.xposed.DexHooks
 import com.jon2g.aa_keyboard_unlock.xposed.HookContext
@@ -86,6 +87,7 @@ object MapsInstallProbe {
     }
 
     private fun probeDrivingStrings(ctx: HookContext) {
+        if (!BuildConfig.MODULE_DEBUG) return
         val needles = listOf(
             "CAR_VOICE_ONLY_WHEN_DRIVING",
             "Voice only while driving",

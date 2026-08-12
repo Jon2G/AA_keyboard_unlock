@@ -4,6 +4,8 @@ Reverse-engineered from `com.google.android.apps.maps` base APK pulled from test
 
 **Design principle:** [DESIGN_GOALS.md](DESIGN_GOALS.md) — hook **driving detection** only. **Label/hint rewrite is out of scope and must not be implemented.**
 
+**Shape-first (schema v13+):** Jadx names below (`kur`, `qhf`, `rek`, …) are **examples from one build**. Discovery matches **API shape** (arity, types, string anchors); runtime uses resolved `Method`/`Field` from [`MapsSignatureDiscovery`](../src/app/src/main/java/com/jon2g/aa_keyboard_unlock/hooks/MapsSignatureDiscovery.kt). See `.cursor/projects/AA_keyboard_unlock/docs/maps-discovery.md`.
+
 ## LSPosed scope
 
 The module declares both packages in `xposed_scope`:
@@ -78,6 +80,7 @@ Resolved at install: `voiceOnlyResId` / `searchHintResId` (e.g. `2132018912` for
 | `MAPS-DRIVE-009` | Search-hint text observed |
 | `MAPS-DRIVE-010` | Install-time dex probe (driving strings, kur-like classes) |
 | `MAPS-DRIVE-011` | Class API dump at install (constructors / methods) |
+| `MAPS-DRIVE-012` | Discovered bind/tap wiring summary + voice-only path hooks |
 | `MAPS-DRIVE-020` | Outgoing `CarText` / `gbh.a` hint before IPC |
 
 Triage: `./scripts/triage_log.sh your.log` — section **Maps driving instrumentation**.
