@@ -10,9 +10,11 @@ object ModulePrefs {
     const val MODULE_PACKAGE = "com.jon2g.aa_keyboard_unlock"
 
     const val KEY_ENABLED = "enabled"
+    const val KEY_MAPS_BEHAVIORAL_HOOKS = "maps_behavioral_hooks"
     const val KEY_MAPS_MIC_UNTIL = "maps_mic_until"
 
     const val DEFAULT_ENABLED = true
+    const val DEFAULT_MAPS_BEHAVIORAL_HOOKS = true
 
     /** LSPosed allows world-readable prefs when [xposedsharedprefs] manifest meta-data is set. */
     private const val MODE_WORLD_READABLE = 0x00000001
@@ -41,6 +43,23 @@ object ModulePrefs {
         return DEFAULT_ENABLED
     }
 
+    fun isMapsBehavioralHooksEnabled(): Boolean {
+        readViaXSharedPreferences(KEY_MAPS_BEHAVIORAL_HOOKS, DEFAULT_MAPS_BEHAVIORAL_HOOKS)?.let {
+            lastPrefSource = "xsp"
+            return it
+        }
+        readViaPackageContext(KEY_MAPS_BEHAVIORAL_HOOKS, DEFAULT_MAPS_BEHAVIORAL_HOOKS)?.let {
+            lastPrefSource = "pkgctx"
+            return it
+        }
+        readViaProvider(KEY_MAPS_BEHAVIORAL_HOOKS, DEFAULT_MAPS_BEHAVIORAL_HOOKS)?.let {
+            lastPrefSource = "provider"
+            return it
+        }
+        lastPrefSource = "default"
+        return DEFAULT_MAPS_BEHAVIORAL_HOOKS
+    }
+
     private fun readViaXSharedPreferences(key: String, default: Boolean): Boolean? {
         return runCatching {
             val clazz = Class.forName("de.robv.android.xposed.XSharedPreferences")
@@ -63,10 +82,14 @@ object ModulePrefs {
     }
 
     private fun readViaProvider(key: String, default: Boolean): Boolean? {
-        if (key != KEY_ENABLED) return null
         val caller = hookContext() ?: return null
+        val uri = when (key) {
+            KEY_ENABLED -> ModulePrefsProvider.URI_ENABLED
+            KEY_MAPS_BEHAVIORAL_HOOKS -> ModulePrefsProvider.URI_MAPS_BEHAVIORAL_HOOKS
+            else -> return null
+        }
         return runCatching {
-            ModulePrefsProvider.readBoolean(caller, ModulePrefsProvider.URI_ENABLED, default)
+            ModulePrefsProvider.readBoolean(caller, uri, default)
         }.getOrNull()
     }
 
@@ -85,9 +108,22 @@ object ModulePrefs {
         context.getSharedPreferences(PREFS_NAME, MODE_WORLD_READABLE)
 
     fun setEnabled(context: Context, enabled: Boolean) {
-        appPrefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
-        sharedWritablePrefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
-        notifyPrefChange(context, ModulePrefsProvider.URI_ENABLED)
+        writeBooleanPref(context, KEY_ENABLED, enabled, ModulePrefsProvider.URI_ENABLED)
+    }
+
+    fun setMapsBehavioralHooksEnabled(context: Context, enabled: Boolean) {
+        writeBooleanPref(
+            context,
+            KEY_MAPS_BEHAVIORAL_HOOKS,
+            enabled,
+            ModulePrefsProvider.URI_MAPS_BEHAVIORAL_HOOKS,
+        )
+    }
+
+    private fun writeBooleanPref(context: Context, key: String, enabled: Boolean, uri: android.net.Uri) {
+        appPrefs(context).edit().putBoolean(key, enabled).apply()
+        sharedWritablePrefs(context).edit().putBoolean(key, enabled).apply()
+        notifyPrefChange(context, uri)
     }
 
     private fun notifyPrefChange(context: Context, uri: android.net.Uri) {

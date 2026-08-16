@@ -195,3 +195,8 @@ echo ""
 echo "Capture tip: toggle DHU driving/parked, wait for search bar, do not tap search."
 echo "Compare MAPS-DRIVE-005/007/008 (driving) vs MAPS-DRIVE-009 (parked)."
 echo "See docs/TESTING_STRATEGY.md test H and docs/maps_hook_targets.md."
+
+if [[ "$fail" -gt 0 ]]; then
+  exit 1
+fi
+exit 0

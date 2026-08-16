@@ -42,6 +42,26 @@ object MapsDrivingTrace {
         return skipPrefixes.any { className.contains(it) }
     }
 
+    fun isVoiceSearchLaunchStack(stack: String): Boolean {
+        return stack.contains("qgu.") ||
+            stack.contains("qrq.") ||
+            stack.contains("nxm.") ||
+            stack.contains("kyx.")
+    }
+
+    /** Never block voice-launcher hooks during AA car service bootstrap. */
+    fun isCarServiceBootstrapStack(stack: String): Boolean {
+        return stack.contains("CarNavigationProviderService") ||
+            stack.contains("androidauto") ||
+            stack.contains("stg.")
+    }
+
+    fun shouldBlockVoiceSearchCall(maxFrames: Int = 10): Boolean {
+        val stack = formatCallerStack(maxFrames)
+        if (isCarServiceBootstrapStack(stack)) return false
+        return isVoiceSearchLaunchStack(stack)
+    }
+
     private fun isMapsRelevantFrame(className: String): Boolean {
         if (isSkippedFrame(className)) return false
         if (className.startsWith("android.") && !className.contains("apps.maps")) return false

@@ -1,0 +1,28 @@
+name: Maps dex gate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/app/src/main/java/com/jon2g/aa_keyboard_unlock/hooks/**'
+      - 'src/app/src/androidTest/**'
+      - 'scripts/maps-dex-gate.sh'
+  pull_request:
+    paths:
+      - 'src/app/src/main/java/com/jon2g/aa_keyboard_unlock/hooks/**'
+      - 'src/app/src/androidTest/**'
+      - 'scripts/maps-dex-gate.sh'
+
+jobs:
+  dex-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip without self-hosted adb
+        run: |
+          echo "Maps dex gate requires adb + archived APK fixtures (AA_KU_APK_DIR)."
+          echo "Run locally: ./scripts/maps-dex-gate.sh on a machine with emulator/device."
+          echo "See .cursor/projects/AA_keyboard_unlock/docs/test-avd-lab.md"
+          exit 0

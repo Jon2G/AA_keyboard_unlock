@@ -42,6 +42,16 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+        findViewById<MaterialSwitch>(R.id.switch_maps_behavioral).apply {
+            isChecked = prefs.getBoolean(
+                ModulePrefs.KEY_MAPS_BEHAVIORAL_HOOKS,
+                ModulePrefs.DEFAULT_MAPS_BEHAVIORAL_HOOKS,
+            )
+            setOnCheckedChangeListener { _, checked ->
+                ModulePrefs.setMapsBehavioralHooksEnabled(this@SettingsActivity, checked)
+            }
+        }
+
         findViewById<TextView>(R.id.text_debug_build).text =
             getString(
                 if (BuildConfig.MODULE_DEBUG) R.string.debug_build_on else R.string.debug_build_off

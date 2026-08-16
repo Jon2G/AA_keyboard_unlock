@@ -54,6 +54,20 @@
                 android:text="@string/enable_summary"
                 android:textAppearance="?attr/textAppearanceBodySmall" />
 
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switch_maps_behavioral"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/maps_behavioral_title" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="4dp"
+                android:paddingBottom="16dp"
+                android:text="@string/maps_behavioral_summary"
+                android:textAppearance="?attr/textAppearanceBodySmall" />
+
             <TextView
                 android:id="@+id/text_debug_build"
                 android:layout_width="match_parent"

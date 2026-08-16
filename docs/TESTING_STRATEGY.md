@@ -1,17 +1,26 @@
 # Maps-on-AA — Testing Strategy
 
-Use this matrix to isolate *which layer* fails. After the **driving-trace pivot** (2026-06-17), Maps hooks are **log-only**; gearhead still unlocks keyboard for **external** Car apps.
+Use this matrix to isolate *which layer* fails. Maps hooks **spoof driving/distraction state** so projected search can open the QWERTY keyboard (logging APK for `MAPS-DRIVE-*` traces).
 
-## Current status (2026-06-17)
+## Current status (2026-08-15)
 
 | Layer | Expected |
 |-------|----------|
-| Gearhead sensor spoof + `xdl` unlock | **Pass** for external apps |
-| Maps custom overlay / label rewrite / `kcw.k(10)` intercept | **Removed** |
-| Maps driving trace (`MAPS-DRIVE-*`) | **Active** when **Debug** on |
-| Maps search keyboard while driving | **Stock** (voice-only label) — not modified |
+| Gearhead sensor spoof + IME unlock | **Pass** for external Car apps |
+| Maps shape-first discovery + restriction bypass | **Pass** on archived **26.31 / 26.33** (schema v16) |
+| Maps search keyboard while driving (DHU moving) | **Pass** when discovery + car-params patch succeed |
+| Voice-only label (`CAR_VOICE_ONLY_WHEN_DRIVING`) | **Fail signal** — discovery miss or restriction not cleared |
 
-**Engineering focus:** find the Maps in-process gate that loads `CAR_VOICE_ONLY_WHEN_DRIVING` vs `CAR_SEARCH_HINT`, then design a minimal patch.
+### Regression lab
+
+| Gate | Script | Environment |
+|------|--------|-------------|
+| Maps version check | `./scripts/check-maps-version.sh` | adb device |
+| Dex discovery | `./scripts/maps-dex-gate.sh` | rooted AVD / device + archived APKs |
+| Integration matrix | `./scripts/maps-integration-matrix.sh` | rooted AVD + DHU + logging APK |
+| Tap capture | `./scripts/capture-maps-tap-log.sh` | DHU moving config |
+
+AVD bootstrap: [test-avd-lab.md](../../.cursor/projects/AA_keyboard_unlock/docs/test-avd-lab.md) (Pixel 10 Pro XL, rootAVD, LSPosed).
 
 ---
 

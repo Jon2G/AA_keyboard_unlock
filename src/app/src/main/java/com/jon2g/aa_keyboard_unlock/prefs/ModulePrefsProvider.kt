@@ -23,6 +23,12 @@ class ModulePrefsProvider : ContentProvider() {
         val prefs = ModulePrefs.appPrefs(ctx)
         val value = when (uri.lastPathSegment) {
             PATH_ENABLED -> if (prefs.getBoolean(ModulePrefs.KEY_ENABLED, ModulePrefs.DEFAULT_ENABLED)) 1L else 0L
+            PATH_MAPS_BEHAVIORAL_HOOKS ->
+                if (prefs.getBoolean(ModulePrefs.KEY_MAPS_BEHAVIORAL_HOOKS, ModulePrefs.DEFAULT_MAPS_BEHAVIORAL_HOOKS)) {
+                    1L
+                } else {
+                    0L
+                }
             PATH_DEBUG -> if (BuildConfig.MODULE_DEBUG) 1L else 0L
             PATH_MAPS_MIC -> prefs.getLong(ModulePrefs.KEY_MAPS_MIC_UNTIL, 0L)
             else -> return null
@@ -52,8 +58,26 @@ class ModulePrefsProvider : ContentProvider() {
                 prefs.edit().putLong(ModulePrefs.KEY_MAPS_MIC_UNTIL, until).apply()
                 1
             }
+            PATH_ENABLED -> {
+                val enabled = readBooleanValue(values) ?: return 0
+                ModulePrefs.setEnabled(ctx, enabled)
+                1
+            }
+            PATH_MAPS_BEHAVIORAL_HOOKS -> {
+                val enabled = readBooleanValue(values) ?: return 0
+                ModulePrefs.setMapsBehavioralHooksEnabled(ctx, enabled)
+                1
+            }
             else -> 0
         }
+    }
+
+    private fun readBooleanValue(values: ContentValues?): Boolean? {
+        values ?: return null
+        values.getAsBoolean(COLUMN_VALUE)?.let { return it }
+        values.getAsInteger(COLUMN_VALUE)?.let { return it != 0 }
+        values.getAsLong(COLUMN_VALUE)?.let { return it != 0L }
+        return null
     }
 
     companion object {
@@ -61,10 +85,12 @@ class ModulePrefsProvider : ContentProvider() {
         const val COLUMN_VALUE = "value"
 
         private const val PATH_ENABLED = "enabled"
+        private const val PATH_MAPS_BEHAVIORAL_HOOKS = "maps_behavioral_hooks"
         private const val PATH_DEBUG = "debug"
         private const val PATH_MAPS_MIC = "maps_mic"
 
         val URI_ENABLED: Uri = Uri.parse("content://$AUTHORITY/$PATH_ENABLED")
+        val URI_MAPS_BEHAVIORAL_HOOKS: Uri = Uri.parse("content://$AUTHORITY/$PATH_MAPS_BEHAVIORAL_HOOKS")
         val URI_DEBUG: Uri = Uri.parse("content://$AUTHORITY/$PATH_DEBUG")
         val URI_MAPS_MIC: Uri = Uri.parse("content://$AUTHORITY/$PATH_MAPS_MIC")
 

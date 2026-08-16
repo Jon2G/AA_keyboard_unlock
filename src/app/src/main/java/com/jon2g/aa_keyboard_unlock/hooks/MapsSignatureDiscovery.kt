@@ -59,11 +59,18 @@ object MapsSignatureDiscovery {
         val stats: ScanStats = ScanStats(),
         val fromCache: Boolean = false,
     ) {
+        fun hasKeyboardPath(): Boolean =
+            rekBindings.isNotEmpty() || carImeBindings.isNotEmpty()
+
         fun isEffectivelyEmpty(): Boolean =
             hintMethods.isEmpty() &&
                 rekOverlayTypes.isEmpty() &&
                 searchHeaderTaps.isEmpty() &&
                 carImeTypes.isEmpty()
+
+        /** True when driving-hint hooks may install but QWERTY open path is still missing. */
+        fun isKeyboardDiscoveryIncomplete(): Boolean =
+            searchHeaderTaps.isNotEmpty() && !hasKeyboardPath()
 
         fun toCachePayload(): DiscoveryCache.CachePayload {
             val members = mutableListOf<DiscoveryCache.MemberRef>()
@@ -162,29 +169,54 @@ object MapsSignatureDiscovery {
                 DiscoveryCache.load(hostCtx, DiscoveryCache.Namespace.MAPS, fingerprint)
             } ?: DiscoveryCache.load(hostCtx, DiscoveryCache.Namespace.MAPS, fingerprint)
             if (payload != null) {
-                val resolved = resolveFromCache(ctx.classLoader, payload)
-                if (resolved != null && !resolved.isEffectivelyEmpty()) {
-                    DiscoveryCache.logHit(
-                        ModuleLog.Process.MAPS,
-                        DiscoveryCache.Namespace.MAPS,
-                        fingerprint,
-                        payload.members.size,
-                    )
-                    profiler?.cacheResult = "HIT"
-                    val enriched = profiler?.phase("discover_enrich") {
-                        enrichGaps(ctx, resolved)
-                    } ?: enrichGaps(ctx, resolved)
-                    saveDiscoveryCache(hostCtx, fingerprint, enriched)
-                    cached = enriched
-                    lastStats = enriched.stats
-                    return enriched
+                when {
+                    !isCachePayloadComplete(payload) -> {
+                        DiscoveryCache.logMiss(
+                            ModuleLog.Process.MAPS,
+                            DiscoveryCache.Namespace.MAPS,
+                            fingerprint,
+                            "incomplete_cache",
+                        )
+                    }
+                    else -> {
+                        val resolved = resolveFromCache(ctx.classLoader, payload)
+                        when {
+                            resolved == null || resolved.isEffectivelyEmpty() -> {
+                                DiscoveryCache.logMiss(
+                                    ModuleLog.Process.MAPS,
+                                    DiscoveryCache.Namespace.MAPS,
+                                    fingerprint,
+                                    "resolve_failed",
+                                )
+                            }
+                            resolved.carParamsPatches.isEmpty() &&
+                                resolved.carParameterMethods.isNotEmpty() -> {
+                                DiscoveryCache.logMiss(
+                                    ModuleLog.Process.MAPS,
+                                    DiscoveryCache.Namespace.MAPS,
+                                    fingerprint,
+                                    "car_params_unresolved",
+                                )
+                            }
+                            else -> {
+                                DiscoveryCache.logHit(
+                                    ModuleLog.Process.MAPS,
+                                    DiscoveryCache.Namespace.MAPS,
+                                    fingerprint,
+                                    payload.members.size,
+                                )
+                                profiler?.cacheResult = "HIT"
+                                val enriched = profiler?.phase("discover_enrich") {
+                                    enrichGaps(ctx, resolved)
+                                } ?: enrichGaps(ctx, resolved)
+                                saveDiscoveryCache(hostCtx, fingerprint, enriched)
+                                cached = enriched
+                                lastStats = enriched.stats
+                                return enriched
+                            }
+                        }
+                    }
                 }
-                DiscoveryCache.logMiss(
-                    ModuleLog.Process.MAPS,
-                    DiscoveryCache.Namespace.MAPS,
-                    fingerprint,
-                    "resolve_failed",
-                )
             } else {
                 DiscoveryCache.logMiss(
                     ModuleLog.Process.MAPS,
@@ -227,7 +259,13 @@ object MapsSignatureDiscovery {
         val targets = profiler?.phase("discover_enrich") { enrichGaps(ctx, scanned) } ?: enrichGaps(ctx, scanned)
         cached = targets
         lastStats = targets.stats
-        if (hostCtx != null && fingerprint != null && !targets.isEffectivelyEmpty()) {
+        if (targets.isKeyboardDiscoveryIncomplete()) {
+            ModuleLog.maps(
+                "MAPS-DRIVE-010",
+                "WARN discovery missing rek/IME bindings — cache not persisted; will retry",
+                always = true,
+            )
+        } else if (hostCtx != null && fingerprint != null && !targets.isEffectivelyEmpty()) {
             saveDiscoveryCache(hostCtx, fingerprint, targets)
         } else if (!targets.isEffectivelyEmpty()) {
             pendingPersist = true
@@ -241,6 +279,13 @@ object MapsSignatureDiscovery {
         fingerprint: String,
         targets: DiscoveredTargets,
     ) {
+        if (targets.uiStateTypes.isEmpty()) {
+            ModuleLog.maps(
+                "MAPS-DRIVE-010",
+                "WARN cache write without UiState — header/hint/rek targets still persisted",
+                always = true,
+            )
+        }
         val payload = targets.toCachePayload()
         DiscoveryCache.save(hostCtx, DiscoveryCache.Namespace.MAPS, fingerprint, payload)
         DiscoveryCache.logWrite(
@@ -260,6 +305,15 @@ object MapsSignatureDiscovery {
         }
     }
 
+    /** Full dex scan for offline regression fixtures (no cache read/write). */
+    fun discoverForOfflineTest(ctx: HookContext): DiscoveredTargets {
+        cached = null
+        val scanned = runCatching { scan(ctx) }.getOrElse { error ->
+            DiscoveredTargets(stats = ScanStats(firstDexError = error.message))
+        }
+        return enrichGaps(ctx, scanned)
+    }
+
     private fun attachBindings(targets: DiscoveredTargets): DiscoveredTargets {
         val rekTypes = linkedSetOf<Class<*>>()
         rekTypes += targets.rekOverlayTypes
@@ -275,13 +329,23 @@ object MapsSignatureDiscovery {
             .mapNotNull { MapsBindingDiscovery.discoverCarImeBinding(it) }
             .distinctBy { it.controllerClass.name }
         val carParamsPatches = targets.carParameterMethods
-            .map { it.returnType }
-            .distinct()
-            .mapNotNull { MapsBindingDiscovery.discoverCarParamsPatch(it) }
+            .map { method -> method.returnType to method }
+            .distinctBy { (type, _) -> type.name }
+            .mapNotNull { (type, method) ->
+                MapsBindingDiscovery.discoverCarParamsPatch(type, method)
+            }
         val rehShowBindings = rekTypes
             .mapNotNull { MapsBindingDiscovery.discoverRehShowBinding(it) }
             .distinctBy { "${it.overlayClass.name}|${it.controllerFieldName}" }
+        val mergedRekTypes = linkedSetOf<Class<*>>()
+        mergedRekTypes += targets.rekOverlayTypes
+        mergedRekTypes += rekBindings.map { it.overlayClass }
+        val mergedImeTypes = linkedSetOf<Class<*>>()
+        mergedImeTypes += targets.carImeTypes
+        mergedImeTypes += carImeBindings.map { it.controllerClass }
         return targets.copy(
+            rekOverlayTypes = mergedRekTypes.toList(),
+            carImeTypes = mergedImeTypes.toList(),
             rekBindings = rekBindings,
             carImeBindings = carImeBindings,
             carParamsPatches = carParamsPatches,
@@ -428,32 +492,18 @@ object MapsSignatureDiscovery {
         if (uiStateTypes.isEmpty()) {
             resolveUiStateViaStringAnchor(ctx, paths, uiStateTypes, headerTaps)
         }
+        if (uiStateTypes.isEmpty()) {
+            discoverUiStateFromDex(ctx, uiStateTypes, headerCtors)
+        }
 
         val allRek = linkedSetOf<Class<*>>()
         allRek += rekTypes
         allRek += rekLooseTypes
 
-        val headerTapPool = if (headerTaps.size > 48) {
-            ModuleLog.maps(
-                "MAPS-DRIVE-010",
-                "capping header tap candidates ${headerTaps.size} -> 48",
-                always = true,
-            )
-            headerTaps.sortedByDescending { it.tapMethod.name.length }.take(48)
-        } else {
-            headerTaps.toList()
-        }
-
-        // Prefer controllers that hold car-search UiState (qnu-shaped) over generic
-        // l()+rek false positives (aaca-shaped). rkw is an interface without View anchors.
-        val rankedHeaderTaps = headerTapPool
-            .sortedByDescending { tap ->
-                runCatching { scoreSearchHeaderTap(tap, uiStateTypes) }.getOrDefault(0)
-            }
-            .take(8)
+        val rankedHeaderTaps = rankSearchHeaderTaps(headerTaps, uiStateTypes, capLogLabel = "scan")
 
         val carGraph = runCatching {
-            buildCarGraphClasses(rankedHeaderTaps, allRek, carImeTypes)
+            buildCarGraphClasses(rankedHeaderTaps.take(8), allRek, carImeTypes)
         }.getOrElse { error ->
             ModuleLog.maps(
                 "MAPS-DRIVE-010",
@@ -465,41 +515,193 @@ object MapsSignatureDiscovery {
 
         logScanStats(stats, entrySamples)
 
-        return attachBindings(
-            DiscoveredTargets(
-            hintMethods = hints
-                .distinctBy { "${it.declaringClass.name}#${it.name}#${it.parameterCount}" }
-                .sortedByDescending { scoreHintMethod(it) }
-                .take(16),
-            rekOverlayTypes = allRek.sortedByDescending { scoreRekType(it) }.take(20),
-            carImeTypes = carImeTypes.sortedBy { it.name }.take(10),
-            searchHeaderTaps = rankedHeaderTaps,
-            carParameterMethods = carParamMethods
-                .filter { isSafeKeyboardCarParamsGetter(it) }
-                .distinctBy { "${it.declaringClass.name}#${it.name}" }
-                .sortedByDescending { scoreCarParamsMethod(it) }
-                .take(8),
-            keyboardRestrictedMethods = filterCarGraphRestrictedMethods(
-                restrictedMethods.sortedByDescending { scoreRestrictedMethod(it) },
-                carGraph,
-            ).take(32),
-            voiceBypassMethods = voiceMethods
-                .filter { MapsBindingDiscovery.isVoiceBypassShape(it, it.declaringClass) }
-                .filter { method ->
-                    carGraph.contains(method.declaringClass) ||
-                        rankedHeaderTaps.any { it.headerClass == method.declaringClass }
+        val hookTaps = runCatching {
+            expandSearchHeaderTapsForHook(headerTaps, rankedHeaderTaps, carGraph, uiStateTypes)
+        }.getOrElse { error ->
+            ModuleLog.maps(
+                "MAPS-DRIVE-010",
+                "expandSearchHeaderTaps skipped: ${error.javaClass.simpleName}: ${error.message}",
+                always = true,
+            )
+            rankedHeaderTaps.take(16)
+        }
+
+        return runCatching {
+            attachBindings(
+                DiscoveredTargets(
+                hintMethods = hints
+                    .distinctBy { "${it.declaringClass.name}#${it.name}#${it.parameterCount}" }
+                    .sortedByDescending { scoreHintMethod(it) }
+                    .take(16),
+                rekOverlayTypes = allRek.sortedByDescending { scoreRekType(it) }.take(20),
+                carImeTypes = carImeTypes.sortedBy { it.name }.take(10),
+                searchHeaderTaps = hookTaps,
+                carParameterMethods = carParamMethods
+                    .filter { isSafeKeyboardCarParamsGetter(it) }
+                    .distinctBy { "${it.declaringClass.name}#${it.name}" }
+                    .sortedByDescending { scoreCarParamsMethod(it) }
+                    .take(8),
+                keyboardRestrictedMethods = filterCarGraphRestrictedMethods(
+                    restrictedMethods.sortedByDescending { scoreRestrictedMethod(it) },
+                    carGraph,
+                ).take(32),
+                voiceBypassMethods = voiceMethods
+                    .filter { MapsBindingDiscovery.isVoiceBypassShape(it, it.declaringClass) }
+                    .filter { method ->
+                        carGraph.contains(method.declaringClass) ||
+                            rankedHeaderTaps.any { it.headerClass == method.declaringClass }
+                    }
+                    .sortedByDescending { scoreVoiceBypassMethod(it) }
+                    .take(4),
+                headerRestrictionConstructors = headerCtors
+                    .filter { MapsCarUiStatePatches.isCarSearchUiStateConstructor(it.parameterTypes) }
+                    .ifEmpty { headerCtors.take(24) }
+                    .take(24),
+                uiStateTypes = uiStateTypes.sortedBy { it.name }.take(8),
+                stats = stats,
+                fromCache = false,
+                ),
+            )
+        }.getOrElse { error ->
+            ModuleLog.maps(
+                "MAPS-DRIVE-010",
+                "attachBindings failed: ${error.javaClass.simpleName}: ${error.message}",
+                always = true,
+            )
+            attachBindings(
+                DiscoveredTargets(
+                    hintMethods = hints.take(16),
+                    rekOverlayTypes = allRek.take(20),
+                    carImeTypes = carImeTypes.take(10),
+                    searchHeaderTaps = rankedHeaderTaps.take(16),
+                    carParameterMethods = carParamMethods.take(8),
+                    keyboardRestrictedMethods = restrictedMethods.take(32),
+                    voiceBypassMethods = voiceMethods.take(4),
+                    headerRestrictionConstructors = headerCtors.take(24),
+                    uiStateTypes = uiStateTypes.take(8).toList(),
+                    stats = stats,
+                    fromCache = false,
+                ),
+            )
+        }
+    }
+
+    private fun promoteHeaderOpenerTypes(
+        headerTaps: Collection<SearchHeaderTap>,
+        rekOverlayTypes: MutableSet<Class<*>>,
+    ) {
+        for (tap in headerTaps) {
+            runCatching {
+                val type = tap.headerClass.getDeclaredField(tap.rekFieldName).type
+                if (MapsBindingDiscovery.isKeyboardOpenerFieldType(type)) {
+                    rekOverlayTypes += type
                 }
-                .sortedByDescending { scoreVoiceBypassMethod(it) }
-                .take(4),
-            headerRestrictionConstructors = headerCtors
-                .filter { MapsCarUiStatePatches.isCarSearchUiStateConstructor(it.parameterTypes) }
-                .ifEmpty { headerCtors.take(24) }
-                .take(24),
-            uiStateTypes = uiStateTypes.sortedBy { it.name }.take(8),
-            stats = stats,
-            fromCache = false,
-            ),
-        )
+            }
+        }
+    }
+
+    private fun discoverCarImeFromDex(ctx: HookContext, carImeTypes: MutableSet<Class<*>>) {
+        val paths = ctx.sourcePaths.ifEmpty { listOf(ctx.sourcePath) }
+        val seen = mutableSetOf<String>()
+        for ((_, dex) in collectDexFiles(ctx.classLoader, paths, ctx.packageName)) {
+            runCatching {
+                val entries = dex.entries()
+                while (entries.hasMoreElements()) {
+                    val name = normalizeDexClassName(entries.nextElement())
+                    if (!isObfuscatedMapsClass(name) || !seen.add(name)) continue
+                    val clazz = loadObfuscatedClass(ctx.classLoader, name) ?: continue
+                    if (clazz.isInterface || isCoroutineLike(clazz)) continue
+                    if (!MapsBindingDiscovery.isCarImeControllerShape(clazz)) continue
+                    if (carImeTypes.add(clazz)) {
+                        ModuleLog.maps(
+                            "MAPS-DRIVE-010",
+                            "shape-validated car IME ${clazz.simpleName}",
+                            always = true,
+                        )
+                    }
+                    if (carImeTypes.size >= 10) return
+                }
+            }
+        }
+    }
+
+    private fun discoverCarParamsFromDex(ctx: HookContext, carParamMethods: MutableList<Method>) {
+        val paths = ctx.sourcePaths.ifEmpty { listOf(ctx.sourcePath) }
+        val seen = mutableSetOf<String>()
+        for ((_, dex) in collectDexFiles(ctx.classLoader, paths, ctx.packageName)) {
+            runCatching {
+                val entries = dex.entries()
+                while (entries.hasMoreElements()) {
+                    val name = normalizeDexClassName(entries.nextElement())
+                    if (!isObfuscatedMapsClass(name) || !seen.add(name)) continue
+                    val clazz = loadObfuscatedClass(ctx.classLoader, name) ?: continue
+                    if (clazz.isInterface || isCoroutineLike(clazz)) continue
+                    for (method in clazz.declaredMethods) {
+                        if (method.parameterCount != 0) continue
+                        if (!MapsBindingDiscovery.isCarParamsShape(method.returnType)) continue
+                        if (!isSafeKeyboardCarParamsGetter(method)) continue
+                        carParamMethods += method
+                        ModuleLog.maps(
+                            "MAPS-DRIVE-010",
+                            "shape-validated car params ${clazz.simpleName}.${method.name}()",
+                            always = true,
+                        )
+                        if (carParamMethods.size >= 8) return
+                    }
+                }
+            }
+        }
+    }
+
+    private fun discoverRestrictedFromDex(ctx: HookContext, restrictedMethods: MutableList<Method>) {
+        val paths = ctx.sourcePaths.ifEmpty { listOf(ctx.sourcePath) }
+        val seen = mutableSetOf<String>()
+        for ((_, dex) in collectDexFiles(ctx.classLoader, paths, ctx.packageName)) {
+            runCatching {
+                val entries = dex.entries()
+                while (entries.hasMoreElements()) {
+                    val name = normalizeDexClassName(entries.nextElement())
+                    if (!isObfuscatedMapsClass(name) || !seen.add(name)) continue
+                    val clazz = loadObfuscatedClass(ctx.classLoader, name) ?: continue
+                    if (clazz.isInterface || isCoroutineLike(clazz)) continue
+                    for (method in clazz.declaredMethods) {
+                        if (!isKeyboardRestrictedMethod(method, clazz)) continue
+                        restrictedMethods += method
+                        if (restrictedMethods.size >= 32) return
+                    }
+                }
+            }
+        }
+    }
+
+    private fun discoverVoiceBypassFromDex(ctx: HookContext, voiceMethods: MutableList<Method>) {
+        val paths = ctx.sourcePaths.ifEmpty { listOf(ctx.sourcePath) }
+        val seen = mutableSetOf<String>()
+        for ((_, dex) in collectDexFiles(ctx.classLoader, paths, ctx.packageName)) {
+            runCatching {
+                val entries = dex.entries()
+                while (entries.hasMoreElements()) {
+                    val name = normalizeDexClassName(entries.nextElement())
+                    if (!isObfuscatedMapsClass(name) || !seen.add(name)) continue
+                    val clazz = loadObfuscatedClass(ctx.classLoader, name) ?: continue
+                    if (clazz.isInterface || isCoroutineLike(clazz)) continue
+                    for (method in clazz.declaredMethods) {
+                        if (!isVoiceBypassMethod(method, clazz)) continue
+                        voiceMethods += method
+                        if (voiceMethods.size >= 4) return
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isCachePayloadComplete(payload: DiscoveryCache.CachePayload): Boolean {
+        val tags = payload.members.map { it.tag }.toSet()
+        val hasHeaderTap = tags.any { it.startsWith("header_tap") }
+        val hasCarParams = tags.any { it.startsWith("car_params") }
+        val hasHint = tags.any { it == "hint" }
+        val hasKeyboardPath = tags.any { it.startsWith("rek_bind") || it.startsWith("car_ime_bind") }
+        return hasHeaderTap && hasCarParams && hasHint && hasKeyboardPath
     }
 
     private fun isDiscoveryComplete(base: DiscoveredTargets): Boolean =
@@ -507,7 +709,8 @@ object MapsSignatureDiscovery {
             base.searchHeaderTaps.isNotEmpty() &&
             base.uiStateTypes.isNotEmpty() &&
             base.hintMethods.isNotEmpty() &&
-            base.rekOverlayTypes.isNotEmpty()
+            base.hasKeyboardPath() &&
+            base.carParamsPatches.isNotEmpty()
 
     /**
      * Fill gaps after dex/string scan. Optional short-name candidates are accepted only when
@@ -526,14 +729,42 @@ object MapsSignatureDiscovery {
         if (!fastPath && uiStateTypes.isEmpty()) {
             resolveUiStateViaStringAnchor(ctx, paths, uiStateTypes, headerTaps)
         }
+        if (!fastPath && uiStateTypes.isEmpty()) {
+            discoverUiStateFromDex(ctx, uiStateTypes, headerCtors)
+        }
 
         applyShapeValidatedFallbacks(ctx, hints, headerTaps, uiStateTypes, headerCtors, skipDexWalks = fastPath)
 
-        val ranked = headerTaps
-            .sortedByDescending { tap ->
-                runCatching { scoreSearchHeaderTap(tap, uiStateTypes) }.getOrDefault(0)
+        val rekOverlayTypes = linkedSetOf<Class<*>>().also { it += base.rekOverlayTypes }
+        val carImeTypes = linkedSetOf<Class<*>>().also { it += base.carImeTypes }
+        val carParamMethods = base.carParameterMethods.toMutableList()
+        val restrictedMethods = base.keyboardRestrictedMethods.toMutableList()
+        val voiceMethods = base.voiceBypassMethods.toMutableList()
+        if (!fastPath) {
+            promoteHeaderOpenerTypes(headerTaps, rekOverlayTypes)
+            if (carImeTypes.isEmpty()) {
+                discoverCarImeFromDex(ctx, carImeTypes)
             }
-            .take(8)
+            if (carParamMethods.isEmpty()) {
+                discoverCarParamsFromDex(ctx, carParamMethods)
+            }
+            if (restrictedMethods.isEmpty()) {
+                discoverRestrictedFromDex(ctx, restrictedMethods)
+            }
+            if (voiceMethods.isEmpty()) {
+                discoverVoiceBypassFromDex(ctx, voiceMethods)
+            }
+        }
+
+        val ranked = rankSearchHeaderTaps(headerTaps, uiStateTypes, capLogLabel = "enrich")
+        val carGraph = runCatching {
+            buildCarGraphClasses(
+                (headerTaps + ranked.take(8)).distinctBy { it.headerClass },
+                rekOverlayTypes,
+                carImeTypes,
+            )
+        }.getOrDefault(emptySet())
+        val hookTaps = expandSearchHeaderTapsForHook(headerTaps, ranked, carGraph, uiStateTypes)
 
         return attachBindings(
             base.copy(
@@ -541,7 +772,21 @@ object MapsSignatureDiscovery {
                 .distinctBy { "${it.declaringClass.name}#${it.name}#${it.parameterCount}" }
                 .sortedByDescending { scoreHintMethod(it) }
                 .take(16),
-            searchHeaderTaps = ranked,
+            rekOverlayTypes = rekOverlayTypes.sortedByDescending { scoreRekType(it) }.take(20),
+            carImeTypes = carImeTypes.sortedBy { it.name }.take(10),
+            carParameterMethods = carParamMethods
+                .filter { isSafeKeyboardCarParamsGetter(it) }
+                .distinctBy { "${it.declaringClass.name}#${it.name}" }
+                .sortedByDescending { scoreCarParamsMethod(it) }
+                .take(8),
+            keyboardRestrictedMethods = restrictedMethods
+                .sortedByDescending { scoreRestrictedMethod(it) }
+                .take(32),
+            voiceBypassMethods = voiceMethods
+                .filter { MapsBindingDiscovery.isVoiceBypassShape(it, it.declaringClass) }
+                .sortedByDescending { scoreVoiceBypassMethod(it) }
+                .take(4),
+            searchHeaderTaps = hookTaps,
             headerRestrictionConstructors = headerCtors
                 .filter { MapsCarUiStatePatches.isCarSearchUiStateConstructor(it.parameterTypes) }
                 .ifEmpty { headerCtors }
@@ -565,6 +810,10 @@ object MapsSignatureDiscovery {
         skipDexWalks: Boolean = false,
     ) {
         inferUiStateFromHeaderFields(headerTaps, uiStateTypes, headerCtors)
+
+        if (!skipDexWalks && uiStateTypes.isEmpty()) {
+            discoverUiStateFromDex(ctx, uiStateTypes, headerCtors)
+        }
 
         if (uiStateTypes.isNotEmpty()) {
             for (tap in headerTaps.toList()) {
@@ -616,7 +865,7 @@ object MapsSignatureDiscovery {
     private fun discoverUiStateFromDex(
         ctx: HookContext,
         uiStateTypes: MutableSet<Class<*>>,
-        headerCtors: MutableList<Constructor<*>>,
+        headerCtors: MutableCollection<Constructor<*>>,
     ) {
         val paths = ctx.sourcePaths.ifEmpty { listOf(ctx.sourcePath) }
         val dexFiles = collectDexFiles(ctx.classLoader, paths, ctx.packageName)
@@ -899,20 +1148,15 @@ object MapsSignatureDiscovery {
             }
         }
 
-        // ClassLoader may omit secondary dex; merge APK zip only when the loader exposed nothing.
+        // ClassLoader may expose only primary dex during early LSPosed install; always merge
+        // base.apk multidex so UiState/controllers in classes5+ are discoverable.
         val classLoaderDexCount = out.size
         val beforeApk = out.size
         val dexCache = GearheadSignatureDiscovery.resolveDexCacheDir("aa_ku_maps_dex", packageName)
-        if (classLoaderDexCount > 0) {
+        if (dexCache == null) {
             ModuleLog.maps(
                 "MAPS-DRIVE-010",
-                "apk dex merge skipped — classLoader multidex x$classLoaderDexCount",
-                always = true,
-            )
-        } else if (dexCache == null) {
-            ModuleLog.maps(
-                "MAPS-DRIVE-010",
-                "WARN apk dex merge skipped — no cache dir",
+                "WARN apk dex merge skipped — no cache dir (classLoader x$classLoaderDexCount)",
                 always = true,
             )
         } else {
@@ -950,7 +1194,7 @@ object MapsSignatureDiscovery {
             }
             ModuleLog.maps(
                 "MAPS-DRIVE-010",
-                "apk dex merged=${out.size - beforeApk} total=${out.size}",
+                "dex sources classLoader=$classLoaderDexCount apkMerged=${out.size - beforeApk} total=${out.size}",
                 always = true,
             )
         }
@@ -969,6 +1213,8 @@ object MapsSignatureDiscovery {
     ) {
         val needles = listOf(
             "UiState(searchQuery=",
+            "searchQuery=",
+            "searchBoxCursorPosition=",
             "DistractionState(isKeyboardRestricted=",
             "isMicRestricted=",
             "isKeyboardRestricted=",
@@ -1051,9 +1297,10 @@ object MapsSignatureDiscovery {
             candidates += normalized.removePrefix("defpackage.")
         }
         for (candidate in candidates) {
-            runCatching {
-                return classLoader.loadClass(candidate)
-            }
+            // Avoid running static init during dex scan — UiState/header types can fail early
+            // in LSPosed hook install and hide valid hook targets.
+            runCatching { return Class.forName(candidate, false, classLoader) }
+            runCatching { return classLoader.loadClass(candidate) }
         }
         return null
     }
@@ -1173,6 +1420,58 @@ object MapsSignatureDiscovery {
 
     fun findSearchHeaderTap(clazz: Class<*>): SearchHeaderTap? =
         MapsBindingDiscovery.findSearchHeaderTap(clazz)
+
+    /**
+     * Parent-class tap hooks do not intercept overriding methods on subclasses (e.g. aqcy.k vs
+     * aqcv.k). Walk dex once and return declared overrides for each seed tap.
+     */
+    fun discoverDeclaredTapOverrides(
+        ctx: HookContext,
+        seeds: Collection<SearchHeaderTap>,
+    ): List<Pair<SearchHeaderTap, Method>> {
+        if (seeds.isEmpty()) return emptyList()
+        val shortSeeds = seeds.filter { isSearchHeaderTapShape(it) }
+        if (shortSeeds.isEmpty()) return emptyList()
+
+        val out = mutableListOf<Pair<SearchHeaderTap, Method>>()
+        val seen = mutableSetOf<String>()
+        val paths = ctx.sourcePaths.ifEmpty { listOf(ctx.sourcePath) }
+        for ((_, dex) in collectDexFiles(ctx.classLoader, paths, ctx.packageName)) {
+            runCatching {
+                val entries = dex.entries()
+                while (entries.hasMoreElements()) {
+                    val clazz = loadObfuscatedClass(
+                        ctx.classLoader,
+                        normalizeDexClassName(entries.nextElement()),
+                    ) ?: continue
+                    if (clazz.isInterface || isCoroutineLike(clazz)) continue
+                    for (seed in shortSeeds) {
+                        val base = seed.headerClass
+                        if (clazz == base || !base.isAssignableFrom(clazz)) continue
+                        for (method in clazz.declaredMethods) {
+                            if (method.name != seed.tapMethod.name) continue
+                            if (Modifier.isAbstract(method.modifiers)) continue
+                            if (Modifier.isStatic(method.modifiers)) continue
+                            val key = "${clazz.name}#${method.name}#${method.returnType.name}"
+                            if (seen.add(key)) {
+                                out += seed to method
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (out.isNotEmpty()) {
+            ModuleLog.maps(
+                "MAPS-DRIVE-011",
+                "search tap subclass overrides: " + out.take(8).joinToString {
+                    "${it.second.declaringClass.simpleName}.${it.second.name}()<=${it.first.headerClass.simpleName}"
+                },
+                always = true,
+            )
+        }
+        return out
+    }
 
     fun isRekFieldType(type: Class<*>): Boolean =
         MapsBindingDiscovery.isKeyboardOpenerFieldType(type)
@@ -1296,7 +1595,101 @@ object MapsSignatureDiscovery {
         val instanceFields = header.declaredFields.count { !Modifier.isStatic(it.modifiers) }
         if (instanceFields in 8..30) score += 5
 
+        when (tap.tapMethod.name.length) {
+            1 -> score += 40
+            in 2..3 -> score += 20
+            else -> score -= tap.tapMethod.name.length * 2
+        }
+
         return score
+    }
+
+    private fun rankSearchHeaderTaps(
+        headerTaps: Collection<SearchHeaderTap>,
+        uiStateTypes: Set<Class<*>>,
+        capLogLabel: String,
+    ): List<SearchHeaderTap> {
+        val ranked = headerTaps.sortedWith(
+            compareByDescending<SearchHeaderTap> { tap ->
+                runCatching { scoreSearchHeaderTap(tap, uiStateTypes) }.getOrDefault(0)
+            }.thenBy { it.tapMethod.name.length },
+        )
+        if (ranked.size > 48) {
+            ModuleLog.maps(
+                "MAPS-DRIVE-010",
+                "capping header tap candidates ($capLogLabel) ${ranked.size} -> 48",
+                always = true,
+            )
+        }
+        return ranked.take(48)
+    }
+
+    /** Shape-only check: keyboard-opener field + short zero-arg tap (no obfuscated class prefix). */
+    private fun isSearchHeaderTapShape(tap: SearchHeaderTap): Boolean {
+        if (tap.tapMethod.name.length > 3) return false
+        return findSearchHeaderTap(tap.headerClass) != null
+    }
+
+    /** Minimum [scoreSearchHeaderTap] for hook-pool membership. */
+    private const val MIN_CAR_SEARCH_TAP_SCORE = 25
+
+    fun isCarSearchHeaderTapCandidate(
+        tap: SearchHeaderTap,
+        uiStateTypes: Set<Class<*>> = emptySet(),
+    ): Boolean {
+        if (!isSearchHeaderTapShape(tap)) return false
+        return scoreSearchHeaderTap(tap, uiStateTypes) >= MIN_CAR_SEARCH_TAP_SCORE
+    }
+
+    fun shouldHandleSearchTap(
+        runtimeClass: Class<*>,
+        methodName: String,
+        tap: SearchHeaderTap,
+    ): Boolean {
+        if (methodName != tap.tapMethod.name) return false
+        if (!tap.headerClass.isAssignableFrom(runtimeClass)) return false
+        if (runtimeClass == tap.headerClass) return true
+        return findSearchHeaderTap(runtimeClass)?.tapMethod?.name == methodName
+    }
+
+    /**
+     * Runtime search tap often lives on a short-named subclass (e.g. aqcv.k) that ranks below
+     * the top discovery picks. Expand hook pool by score + car graph, not class-name prefix.
+     */
+    private fun expandSearchHeaderTapsForHook(
+        allHeaderTaps: Collection<SearchHeaderTap>,
+        rankedPool: List<SearchHeaderTap>,
+        carGraph: Set<Class<*>>,
+        uiStateTypes: Set<Class<*>>,
+    ): List<SearchHeaderTap> {
+        val out = linkedMapOf<String, SearchHeaderTap>()
+        fun put(tap: SearchHeaderTap) {
+            if (!isCarSearchHeaderTapCandidate(tap, uiStateTypes)) return
+            out["${tap.headerClass.name}#${tap.tapMethod.name}"] = tap
+        }
+        rankedPool.filter { isCarSearchHeaderTapCandidate(it, uiStateTypes) }.forEach { put(it) }
+        allHeaderTaps.filter { isCarSearchHeaderTapCandidate(it, uiStateTypes) }.forEach { put(it) }
+        val seeds = out.values.toList()
+        for (seed in seeds) {
+            for (tap in allHeaderTaps) {
+                if (!isCarSearchHeaderTapCandidate(tap, uiStateTypes)) continue
+                if (seed.headerClass.isAssignableFrom(tap.headerClass) &&
+                    tap.headerClass != seed.headerClass
+                ) {
+                    put(tap)
+                }
+            }
+        }
+        for (clazz in carGraph) {
+            findSearchHeaderTap(clazz)?.let { put(it) }
+        }
+        return out.values
+            .sortedWith(
+                compareByDescending<SearchHeaderTap> { tap ->
+                    runCatching { scoreSearchHeaderTap(tap, uiStateTypes) }.getOrDefault(0)
+                }.thenBy { it.tapMethod.name.length },
+            )
+            .take(16)
     }
 
     private fun headerHoldsUiState(header: Class<*>, uiStateTypes: Set<Class<*>>): Boolean {

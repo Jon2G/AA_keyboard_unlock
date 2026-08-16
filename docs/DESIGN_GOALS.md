@@ -60,7 +60,20 @@ search tap → qhf.l() or equivalent → rek.d() → reh.b() / snp.j+k → gearh
 
 ## Hook layers (priority order)
 
-### Maps process
+### Gearhead sensor layer (primary — version-agnostic)
+
+**Patch here first.** Sensor callbacks use a stable shape `d(int, long, float[], byte[])` across AA builds:
+
+| Sensor type | Value | Module action |
+|-------------|-------|---------------|
+| **2** | Speed (m/s) in `float[0]` | Spoof to `0` |
+| **11** | Driving-status byte; bit **2** = keyboard locked | Spoof to `0x00` |
+
+The [Driving Signal Probe](../../../../repos/DrivingSignalProbe) projected app reads the same upstream path via `CarInfo.addSpeedListener` and logs `DrivingSignalProbe` for correlation. When probe shows `vehicle_mps > 0` under DHU moving telemetry but Maps still restricts the keyboard, the bug is **downstream Maps gating**, not missing head-unit signal.
+
+See [.cursor/projects/AA_keyboard_unlock/docs/driving-signal-probe.md](../../../../.cursor/projects/AA_keyboard_unlock/docs/driving-signal-probe.md) for lab methodology and correlation matrix.
+
+### Maps process (secondary — keyboard open and version-specific gates)
 
 1. **`kur.aJ(Context, driving, …)`** — **beforeHook only**: force `driving=false`, clear restriction bools.
 2. **`qha` constructors** — `isMicRestricted` / `isKeyboardRestricted` false (do not rewrite `hintString`).
@@ -72,9 +85,11 @@ search tap → qhf.l() or equivalent → rek.d() → reh.b() / snp.j+k → gearh
 
 ### Gearhead (`:projection`)
 
-1. Sensor spoof (speed, driving-status byte, parked).
+1. **Sensor spoof (types 2 / 11)** — primary “parked” lie; stable across AA R8 passes.
 2. **`jtg.b()`**, **`jyn`/`jys` template gates** — keyboard allowed at template build (flags, not hint strings).
 3. **`kcw.k(10)`** — block Maps search voice; broadcast Maps native IME prep/open.
+
+Maps dex hooks shrink over time as probe data confirms sensor spoof alone clears driving flags for a given Maps `versionCode`.
 
 ## Success criteria
 
@@ -90,4 +105,5 @@ search tap → qhf.l() or equivalent → rek.d() → reh.b() / snp.j+k → gearh
 
 - [maps_hook_targets.md](maps_hook_targets.md)
 - [gearhead_hook_targets.md](gearhead_hook_targets.md)
+- [Driving Signal Probe lab tool](../../../../.cursor/projects/AA_keyboard_unlock/docs/driving-signal-probe.md)
 - [KEYBOARD_DEBUG_POSTMORTEM.md](KEYBOARD_DEBUG_POSTMORTEM.md)

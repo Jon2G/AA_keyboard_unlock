@@ -1,5 +1,9 @@
 package com.jon2g.aa_keyboard_unlock.hooks
 
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.content.Context
 import android.os.Bundle
 import android.os.Handler
@@ -16,6 +20,7 @@ import com.jon2g.aa_keyboard_unlock.xposed.MethodHook
 import com.jon2g.aa_keyboard_unlock.xposed.Reflect
 import io.github.libxposed.api.XposedInterface
 import java.lang.ref.WeakReference
+import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
 /**
@@ -56,6 +61,9 @@ object GearheadHooks {
     @Volatile
     private var micDictationActive = false
 
+    @Volatile
+    private var gearheadImeReceiverRegistered = false
+
     fun install(ctx: HookContext) {
         if (installedForProcess) return
         installedForProcess = true
@@ -82,7 +90,9 @@ object GearheadHooks {
                 hookParkingAndAssistantSettings(ctx)
                 hookCarUiConstraints(ctx)
                 hookCarAppKeyboardGate(ctx)
+                hookParkedOnlyGate(ctx)
                 hookMapsNativeSearchKeyboard(ctx)
+                hookGearheadImeRequestReceiver(ctx)
             }
             ModuleLog.gearhead(
                 "GH-INSTALL",
@@ -182,6 +192,24 @@ object GearheadHooks {
             log("WARN no discovered locationWheelSpeedNonZero")
         }
 
+        val r = targets.locationConfigAllowed
+        if (r != null) {
+            runCatching {
+                HookChains.hookMethod(xposed, r, object : MethodHook() {
+                    override fun afterHookedMethod(param: HookParam) {
+                        if (!ModulePrefs.isEnabled()) return
+                        if (param.result != true) {
+                            debug("loc.r() forced true (was ${param.result})")
+                            param.result = true
+                        }
+                    }
+                })
+                log("Hooked location r (${r.declaringClass.name})")
+            }.onFailure { log("Failed loc.r: ${it.message}") }
+        } else {
+            log("WARN no discovered locationConfigAllowed")
+        }
+
         if (f != null) {
             runCatching {
                 HookChains.hookMethod(xposed, f, object : MethodHook() {
@@ -279,24 +307,17 @@ object GearheadHooks {
     }
 
     private fun hookCarAppKeyboardGate(ctx: HookContext) {
-        targets.carAppKeyboardBlocked?.let { method ->
-            runCatching {
-                HookChains.hookMethod(xposed, method, object : MethodHook() {
-                    override fun beforeHookedMethod(param: HookParam) {
-                        debugEntry("carApp.blocked()")
-                    }
+        hookStaticBooleanGate(
+            targets.carAppKeyboardBlocked,
+            "carApp blocked",
+            "carApp.blocked() forced false (was %s)",
+        ) ?: log("WARN no discovered carAppKeyboardBlocked")
 
-                    override fun afterHookedMethod(param: HookParam) {
-                        if (!ModulePrefs.isEnabled()) return
-                        if (param.result != false) {
-                            debug("carApp.blocked() forced false (was ${param.result})")
-                            param.result = false
-                        }
-                    }
-                })
-                log("Hooked carApp blocked (${method.declaringClass.name})")
-            }.onFailure { log("Failed carApp blocked: ${it.message}") }
-        } ?: log("WARN no discovered carAppKeyboardBlocked")
+        hookStaticBooleanGate(
+            targets.carAppHostKeyboardBlocked,
+            "carApp host blocked",
+            "carAppHost.blocked() forced false (was %s)",
+        ) ?: log("WARN no discovered carAppHostKeyboardBlocked")
 
         targets.carAppConstraintsClass?.let { clazz ->
             runCatching {
@@ -352,6 +373,21 @@ object GearheadHooks {
             }.onFailure { log("Failed kbdRestriction ctor: ${it.message}") }
         }
 
+        targets.keyboardRestrictionUpdate?.let { method ->
+            runCatching {
+                HookChains.hookMethod(xposed, method, object : MethodHook() {
+                    override fun beforeHookedMethod(param: HookParam) {
+                        if (!ModulePrefs.isEnabled()) return
+                        if (param.args.size >= 2 && param.args[1] != true) {
+                            debug("kbdRestriction update forced isKeyboardAllowed=true")
+                            param.args[1] = true
+                        }
+                    }
+                })
+                log("Hooked kbdRestriction update (${method.declaringClass.name}.${method.name})")
+            }.onFailure { log("Failed kbdRestriction update: ${it.message}") }
+        } ?: log("WARN no discovered keyboardRestrictionUpdate")
+
         targets.textFieldCtor?.let { ctor ->
             runCatching {
                 HookChains.hookExecutable(xposed, ctor, object : MethodHook() {
@@ -370,6 +406,51 @@ object GearheadHooks {
                 log("Hooked textField ctor (${ctor.declaringClass.name})")
             }.onFailure { log("Failed textField ctor: ${it.message}") }
         }
+    }
+
+    private fun hookParkedOnlyGate(@Suppress("UNUSED_PARAMETER") ctx: HookContext) {
+        val method = targets.parkedOnlyRestricted
+        if (method != null) {
+            runCatching {
+                HookChains.hookMethod(xposed, method, object : MethodHook() {
+                    override fun afterHookedMethod(param: HookParam) {
+                        if (!ModulePrefs.isEnabled()) return
+                        if (param.result == true) {
+                            debug("parkedOnly.b() forced false (was true)")
+                            param.result = false
+                        }
+                    }
+                })
+                log("Hooked parked-only gate (${method.declaringClass.name}.${method.name})")
+            }.onFailure { log("Failed parked-only gate: ${it.message}") }
+            return
+        }
+        log("WARN no discovered parkedOnlyRestricted")
+    }
+
+    private fun hookStaticBooleanGate(
+        method: Method?,
+        debugLabel: String,
+        forcedLogPattern: String,
+    ): Method? {
+        method ?: return null
+        runCatching {
+            HookChains.hookMethod(xposed, method, object : MethodHook() {
+                override fun beforeHookedMethod(param: HookParam) {
+                    debugEntry(debugLabel)
+                }
+
+                override fun afterHookedMethod(param: HookParam) {
+                    if (!ModulePrefs.isEnabled()) return
+                    if (param.result != false) {
+                        debug(forcedLogPattern.format(param.result))
+                        param.result = false
+                    }
+                }
+            })
+            log("Hooked $debugLabel (${method.declaringClass.name}.${method.name})")
+        }.onFailure { log("Failed $debugLabel: ${it.message}") }
+        return method
     }
 
     private fun hookInputMethodFragment(ctx: HookContext) {
@@ -576,54 +657,73 @@ object GearheadHooks {
     }
 
     private fun hookMapsSearchDemandOpen(ctx: HookContext) {
-        targets.demandOpen?.let { method ->
-            runCatching {
-                HookChains.hookMethod(xposed, method, object : MethodHook() {
-                    override fun beforeHookedMethod(param: HookParam) {
-                        if (!ModulePrefs.isEnabled()) return
-                        val trigger = param.args[0] as Int
-                        if (trigger != VOICE_SEARCH_TRIGGER_MAPS) return
-                        if (inMapsMicFromHeader()) {
-                            debugEntry("demand.k() trigger=$trigger — mic passthrough")
-                            return
-                        }
-                        debugEntry("demand.k() trigger=$trigger — surgical voice block, open native IME")
-                        markMapsSearchVoiceBlock()
-                        closeMapsVoiceDemand(ctx.classLoader)
-                    }
-
-                    override fun afterHookedMethod(param: HookParam) {
-                        if (!ModulePrefs.isEnabled()) return
-                        val trigger = param.args[0] as Int
-                        if (trigger != VOICE_SEARCH_TRIGGER_MAPS) return
-                        if (inMapsMicFromHeader()) return
-                        if (param.hasThrowable()) return
-                        val classLoader = ctx.classLoader
-                        runOnMainThread {
-                            Handler(Looper.getMainLooper()).postDelayed({
-                                if (inMapsMicFromHeader() || micDictationActive) {
-                                    ModuleLog.gearhead(
-                                        "GH-MIC-001",
-                                        "skip keyboard — mic session active",
-                                        always = true
-                                    )
-                                    return@postDelayed
-                                }
-                                ModuleLog.gearhead(
-                                    "GH-MAPS-001",
-                                    "demand.k($trigger) opening native projected keyboard",
-                                    always = true
-                                )
-                                openNativeProjectedKeyboard(classLoader)
-                            }, 300L)
-                        }
-                    }
-                })
-                log("Hooked demand open k (${method.declaringClass.name})")
-            }.onFailure { log("Failed demand.k: ${it.message}") }
+        val demandMethod = targets.demandOpen ?: GearheadSignatureDiscovery.resolveDemandOpen(ctx)?.also { resolved ->
+            targets = targets.copy(demandOpen = resolved)
+            log("Resolved demand open ${resolved.declaringClass.name}.${resolved.name} at hook install")
+        } ?: run {
+            log("WARN no discovered demandOpen")
             return
         }
-        log("WARN no discovered demandOpen")
+        val demandHook = object : MethodHook() {
+            override fun beforeHookedMethod(param: HookParam) {
+                if (!ModulePrefs.isEnabled()) return
+                val trigger = param.args[0] as Int
+                if (trigger != VOICE_SEARCH_TRIGGER_MAPS) return
+                if (inMapsMicFromHeader()) {
+                    debugEntry("demand open trigger=$trigger — mic passthrough")
+                    return
+                }
+                markMapsSearchVoiceBlock()
+                closeMapsVoiceDemand(ctx.classLoader)
+                ModuleLog.gearhead(
+                    "GH-MAPS-001",
+                    "demand.${param.method.name}($trigger) blocked — native keyboard path",
+                    always = true,
+                )
+                param.result = null
+            }
+
+            override fun afterHookedMethod(param: HookParam) {
+                if (!ModulePrefs.isEnabled()) return
+                val trigger = param.args[0] as Int
+                if (trigger != VOICE_SEARCH_TRIGGER_MAPS) return
+                if (inMapsMicFromHeader()) return
+                if (param.hasThrowable()) return
+                val classLoader = ctx.classLoader
+                runOnMainThread {
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        if (inMapsMicFromHeader() || micDictationActive) {
+                            ModuleLog.gearhead(
+                                "GH-MIC-001",
+                                "skip keyboard — mic session active",
+                                always = true,
+                            )
+                            return@postDelayed
+                        }
+                        ModuleLog.gearhead(
+                            "GH-MAPS-001",
+                            "demand.${param.method.name}($trigger) opening native projected keyboard",
+                            always = true,
+                        )
+                        openNativeProjectedKeyboard(classLoader)
+                    }, 300L)
+                }
+            }
+        }
+        runCatching {
+            HookChains.hookMethod(xposed, demandMethod, demandHook)
+            log("Hooked demand open ${demandMethod.declaringClass.name}.${demandMethod.name}")
+            val openN = demandMethod.declaringClass.declaredMethods.firstOrNull { candidate ->
+                candidate.name == "n" &&
+                    candidate.parameterCount == 1 &&
+                    candidate.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                    candidate.returnType == Void.TYPE
+            }
+            if (openN != null && openN != demandMethod) {
+                HookChains.hookMethod(xposed, openN, demandHook)
+                log("Hooked demand open ${openN.declaringClass.name}.${openN.name}")
+            }
+        }.onFailure { log("Failed demand open hook: ${it.message}") }
     }
 
     private fun hookDemandTranscriptionPassthrough(ctx: HookContext) {
@@ -776,6 +876,7 @@ object GearheadHooks {
     private fun openNativeProjectedKeyboard(classLoader: ClassLoader) {
         val ctx = resolveGearheadContext(classLoader)
         if (ctx != null) {
+            MapsNativeIme.sendStartGearheadIme(ctx.applicationContext)
             MapsNativeIme.sendPrepare(ctx.applicationContext)
             ModuleLog.gearhead("GH-MAPS-002", "broadcast PREPARE_MAPS_NATIVE_IME (before shell)", always = true)
         }
@@ -786,6 +887,12 @@ object GearheadHooks {
                 ModuleLog.gearhead("GH-KBD-002", "stock projected keyboard opened via fragment", always = true)
             } else if (openProjectedImeViaFactory(classLoader)) {
                 ModuleLog.gearhead("GH-KBD-002", "projection keyboard opened via factory", always = true)
+            } else if (ctx != null) {
+                ModuleLog.gearhead(
+                    "GH-MAPS-004",
+                    "no local projected IME — relying on Maps rek bind + :car START broadcast",
+                    always = true,
+                )
             }
             if (ctx != null) {
                 Handler(Looper.getMainLooper()).postDelayed({
@@ -794,6 +901,45 @@ object GearheadHooks {
                 }, 120L)
             }
         }, 200L)
+    }
+
+    private fun hookGearheadImeRequestReceiver(ctx: HookContext) {
+        if (gearheadImeReceiverRegistered) return
+        val app = resolveGearheadContext(ctx.classLoader)?.applicationContext ?: runCatching {
+            val atClass = Class.forName("android.app.ActivityThread")
+            Reflect.callStaticMethod(atClass, "currentApplication") as? Context
+        }.getOrNull() ?: return
+
+        runCatching {
+            val filter = IntentFilter(MapsNativeIme.ACTION_START_GEARHEAD_IME)
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    if (!ModulePrefs.isEnabled()) return
+                    ModuleLog.gearhead(
+                        "GH-MAPS-002",
+                        "START_GEARHEAD_IME in ${ctx.processName}",
+                        always = true,
+                    )
+                    Handler(Looper.getMainLooper()).post {
+                        if (openProjectedImeViaService(ctx.classLoader)) {
+                            ModuleLog.gearhead(
+                                "GH-KBD-002",
+                                "projected keyboard opened via :car IME service",
+                                always = true,
+                            )
+                        }
+                    }
+                }
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                app.registerReceiver(receiver, filter)
+            }
+            gearheadImeReceiverRegistered = true
+            log("Registered START_GEARHEAD_IME receiver in ${ctx.processName}")
+        }.onFailure { log("Failed START_GEARHEAD_IME receiver: ${it.message}") }
     }
 
     private fun requestMapsNativeKeyboard(classLoader: ClassLoader) {

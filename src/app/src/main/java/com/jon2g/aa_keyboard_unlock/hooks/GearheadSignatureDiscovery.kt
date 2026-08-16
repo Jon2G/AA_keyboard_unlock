@@ -22,6 +22,8 @@ object GearheadSignatureDiscovery {
     private const val TAG_LOC_S = "loc_s"
     private const val TAG_LOC_C = "loc_c"
     private const val TAG_LOC_F = "loc_f"
+    private const val TAG_LOC_R = "loc_r"
+    private const val TAG_PARKED_ONLY_RESTRICTED = "parked_only_restricted"
     private const val TAG_PARK_ENUM = "park_enum"
     private const val TAG_ASSIST_KBD = "assist_kbd_a"
     private const val TAG_CAR_UI_A = "car_ui_a"
@@ -45,6 +47,8 @@ object GearheadSignatureDiscovery {
     private const val TAG_DEMAND_B = "demand_b"
     private const val TAG_TEXT_FIELD_CTOR = "text_field_ctor"
     private const val TAG_KBD_RESTRICT_CTOR = "kbd_restrict_ctor"
+    private const val TAG_KBD_RESTRICT_UPDATE = "kbd_restrict_update"
+    private const val TAG_CAR_APP_HOST_BLOCKED = "car_app_host_blocked"
     private const val TAG_SEARCH_HINT_D = "search_hint_d"
     private const val TAG_KBD_CALLBACK = "kbd_callback_iface"
 
@@ -54,6 +58,7 @@ object GearheadSignatureDiscovery {
         val locationWheelSpeedNonZero: Method? = null,
         val locationParkingState: Method? = null,
         val locationSpeed: Method? = null,
+        val locationConfigAllowed: Method? = null,
         val parkingEnumClass: Class<*>? = null,
         val assistantKeyboardEnabled: Method? = null,
         val carUiTouchscreen: Method? = null,
@@ -77,14 +82,24 @@ object GearheadSignatureDiscovery {
         val demandOpenCause: Method? = null,
         val textFieldCtor: Constructor<*>? = null,
         val keyboardRestrictionCtor: Constructor<*>? = null,
+        val keyboardRestrictionUpdate: Method? = null,
+        val carAppHostKeyboardBlocked: Method? = null,
+        val parkedOnlyRestricted: Method? = null,
         val searchHintMethod: Method? = null,
         val keyboardCallbackInterface: Class<*>? = null,
         val fromCache: Boolean = false,
     ) {
         fun carParkedValue(): Any? {
             val enumClass = parkingEnumClass ?: return null
+            @Suppress("UNCHECKED_CAST")
             return runCatching {
-                Reflect.getStaticObjectField(enumClass, "b")
+                java.lang.Enum.valueOf(enumClass as Class<out Enum<*>>, "CAR_PARKED")
+            }.getOrNull() ?: runCatching {
+                val field = enumClass.declaredFields.firstOrNull { field ->
+                    field.name == "CAR_PARKED" && java.lang.reflect.Modifier.isStatic(field.modifiers)
+                } ?: return@runCatching null
+                field.isAccessible = true
+                field.get(null)
             }.getOrNull()
         }
 
@@ -95,6 +110,7 @@ object GearheadSignatureDiscovery {
             locationWheelSpeedNonZero?.let { members += DiscoveryCache.methodRef(it, TAG_LOC_S) }
             locationParkingState?.let { members += DiscoveryCache.methodRef(it, TAG_LOC_C) }
             locationSpeed?.let { members += DiscoveryCache.methodRef(it, TAG_LOC_F) }
+            locationConfigAllowed?.let { members += DiscoveryCache.methodRef(it, TAG_LOC_R) }
             parkingEnumClass?.let { members += DiscoveryCache.classRef(it, TAG_PARK_ENUM) }
             assistantKeyboardEnabled?.let { members += DiscoveryCache.methodRef(it, TAG_ASSIST_KBD) }
             carUiTouchscreen?.let { members += DiscoveryCache.methodRef(it, TAG_CAR_UI_A) }
@@ -118,6 +134,9 @@ object GearheadSignatureDiscovery {
             demandOpenCause?.let { members += DiscoveryCache.methodRef(it, TAG_DEMAND_B) }
             textFieldCtor?.let { members += DiscoveryCache.ctorRef(it, TAG_TEXT_FIELD_CTOR) }
             keyboardRestrictionCtor?.let { members += DiscoveryCache.ctorRef(it, TAG_KBD_RESTRICT_CTOR) }
+            keyboardRestrictionUpdate?.let { members += DiscoveryCache.methodRef(it, TAG_KBD_RESTRICT_UPDATE) }
+            carAppHostKeyboardBlocked?.let { members += DiscoveryCache.methodRef(it, TAG_CAR_APP_HOST_BLOCKED) }
+            parkedOnlyRestricted?.let { members += DiscoveryCache.methodRef(it, TAG_PARKED_ONLY_RESTRICTED) }
             searchHintMethod?.let { members += DiscoveryCache.methodRef(it, TAG_SEARCH_HINT_D) }
             keyboardCallbackInterface?.let { members += DiscoveryCache.classRef(it, TAG_KBD_CALLBACK) }
             return DiscoveryCache.CachePayload(members)
@@ -157,6 +176,35 @@ object GearheadSignatureDiscovery {
             if (payload != null) {
                 val resolved = resolveFromCache(ctx.classLoader, payload)
                 if (resolved != null && !resolved.isEffectivelyEmpty()) {
+                    val enriched = enrichDrivingGateAnchors(
+                        ctx,
+                        enrichDemandAnchors(ctx, resolved),
+                    )
+                    if (enriched != resolved) {
+                        hostCtx?.let { hc ->
+                            fingerprint?.let { fp ->
+                                val payload = enriched.toCachePayload()
+                                DiscoveryCache.save(hc, DiscoveryCache.Namespace.GEARHEAD, fp, payload)
+                                DiscoveryCache.logWrite(
+                                    ModuleLog.Process.GH,
+                                    DiscoveryCache.Namespace.GEARHEAD,
+                                    fp,
+                                    payload.members.size,
+                                )
+                            }
+                        }
+                    } else if (enriched.demandOpen != null && resolved.demandOpen == null) {
+                        if (hostCtx != null && fingerprint != null) {
+                            val payload = enriched.toCachePayload()
+                            DiscoveryCache.save(hostCtx, DiscoveryCache.Namespace.GEARHEAD, fingerprint, payload)
+                            DiscoveryCache.logWrite(
+                                ModuleLog.Process.GH,
+                                DiscoveryCache.Namespace.GEARHEAD,
+                                fingerprint,
+                                payload.members.size,
+                            )
+                        }
+                    }
                     DiscoveryCache.logHit(
                         ModuleLog.Process.GH,
                         DiscoveryCache.Namespace.GEARHEAD,
@@ -164,8 +212,8 @@ object GearheadSignatureDiscovery {
                         payload.members.size,
                     )
                     profiler?.cacheResult = "HIT"
-                    cached = resolved
-                    return resolved
+                    cached = enriched
+                    return enriched
                 }
                 DiscoveryCache.logMiss(
                     ModuleLog.Process.GH,
@@ -195,9 +243,10 @@ object GearheadSignatureDiscovery {
             profiler.cacheResult = "MISS"
         }
         val scanned = profiler?.phase("discover_scan") { scan(ctx) } ?: scan(ctx)
-        cached = scanned
-        if (hostCtx != null && fingerprint != null && !scanned.isEffectivelyEmpty()) {
-            val payload = scanned.toCachePayload()
+        val enriched = enrichDrivingGateAnchors(ctx, enrichDemandAnchors(ctx, scanned))
+        cached = enriched
+        if (hostCtx != null && fingerprint != null && !enriched.isEffectivelyEmpty()) {
+            val payload = enriched.toCachePayload()
             DiscoveryCache.save(hostCtx, DiscoveryCache.Namespace.GEARHEAD, fingerprint, payload)
             DiscoveryCache.logWrite(
                 ModuleLog.Process.GH,
@@ -206,8 +255,523 @@ object GearheadSignatureDiscovery {
                 payload.members.size,
             )
         }
-        logDiscovery(scanned)
-        return scanned
+        logDiscovery(enriched)
+        return enriched
+    }
+
+    /**
+     * Fill location / car-app / keyboard-restriction anchors missed by stale caches or
+     * enum-safe scan skips (AA 17.4 lib/lhi/juv/jtg/gyr shapes).
+     */
+    private fun enrichDrivingGateAnchors(
+        ctx: HookContext,
+        base: DiscoveredTargets,
+    ): DiscoveredTargets {
+        val apkPath = ctx.sourcePaths.firstOrNull { it.endsWith(".apk") && apkContainsDex(it) }
+            ?: ctx.sourcePath.takeIf { it.endsWith(".apk") }
+        var parkingEnum = base.parkingEnumClass
+        var locationQ = base.locationKeyboardEnabled
+        var locationS = base.locationWheelSpeedNonZero
+        var locationC = base.locationParkingState
+        var locationF = base.locationSpeed
+        var locationR = base.locationConfigAllowed
+        var carAppBlocked = base.carAppKeyboardBlocked
+        var carAppConstraints = base.carAppConstraintsClass
+        var carAppHostBlocked = base.carAppHostKeyboardBlocked
+        var parkedOnlyRestricted = base.parkedOnlyRestricted
+        var kbdRestrictUpdate = base.keyboardRestrictionUpdate
+        var searchHint = base.searchHintMethod
+        var sensorCallbacks = base.sensorCallbacks
+
+        resolveLocationManagerBundle(ctx.classLoader, apkPath, parkingEnum)?.let { bundle ->
+            if (locationQ == null) locationQ = bundle.q
+            if (locationS == null) locationS = bundle.s
+            if (locationC == null) locationC = bundle.c
+            if (locationF == null) locationF = bundle.speed
+            if (locationR == null) locationR = bundle.r
+            if (parkingEnum == null) parkingEnum = bundle.parkingEnum
+        }
+
+        if (parkedOnlyRestricted == null) {
+            parkedOnlyRestricted = resolveParkedOnlyRestricted(ctx.classLoader, apkPath)
+        }
+        if (sensorCallbacks.size < 3) {
+            val extras = resolveExtraSensorCallbacks(ctx.classLoader, apkPath)
+            if (extras.isNotEmpty()) {
+                val merged = linkedSetOf<Method>()
+                merged.addAll(sensorCallbacks)
+                merged.addAll(extras)
+                sensorCallbacks = merged.toList()
+            }
+        }
+
+        if (carAppBlocked == null || carAppHostBlocked == null) {
+            val carApp = resolveCarAppBlockedMethods(ctx.classLoader, apkPath)
+            if (carAppBlocked == null) {
+                carAppBlocked = carApp.constraintsBlocked
+                carAppConstraints = carApp.constraintsClass ?: carAppConstraints
+            }
+            if (carAppHostBlocked == null) {
+                carAppHostBlocked = carApp.hostBlocked
+            }
+        }
+
+        if (kbdRestrictUpdate == null) {
+            kbdRestrictUpdate = resolveKeyboardRestrictionUpdate(ctx.classLoader, apkPath)
+        }
+        if (searchHint == null) {
+            searchHint = resolveSearchHintMethod(ctx.classLoader, apkPath)
+        }
+
+        val changed = locationQ != base.locationKeyboardEnabled ||
+            locationS != base.locationWheelSpeedNonZero ||
+            locationC != base.locationParkingState ||
+            locationF != base.locationSpeed ||
+            locationR != base.locationConfigAllowed ||
+            parkingEnum != base.parkingEnumClass ||
+            carAppBlocked != base.carAppKeyboardBlocked ||
+            carAppConstraints != base.carAppConstraintsClass ||
+            carAppHostBlocked != base.carAppHostKeyboardBlocked ||
+            parkedOnlyRestricted != base.parkedOnlyRestricted ||
+            kbdRestrictUpdate != base.keyboardRestrictionUpdate ||
+            searchHint != base.searchHintMethod ||
+            sensorCallbacks != base.sensorCallbacks
+
+        if (changed) {
+            ModuleLog.gearhead(
+                "GH-DRIVE-010",
+                "driving-gate enrich locQ=${locationQ != null} locR=${locationR != null} " +
+                    "carAppBlocked=${carAppBlocked != null} carAppHost=${carAppHostBlocked != null} " +
+                    "parkedOnly=${parkedOnlyRestricted != null} kbdUpdate=${kbdRestrictUpdate != null} " +
+                    "sensors=${sensorCallbacks.size} parkingEnum=${parkingEnum?.simpleName}",
+                always = true,
+            )
+        }
+
+        return base.copy(
+            sensorCallbacks = sensorCallbacks,
+            locationKeyboardEnabled = locationQ,
+            locationWheelSpeedNonZero = locationS,
+            locationParkingState = locationC,
+            locationSpeed = locationF,
+            locationConfigAllowed = locationR,
+            parkingEnumClass = parkingEnum,
+            carAppKeyboardBlocked = carAppBlocked,
+            carAppConstraintsClass = carAppConstraints,
+            carAppHostKeyboardBlocked = carAppHostBlocked,
+            parkedOnlyRestricted = parkedOnlyRestricted,
+            keyboardRestrictionUpdate = kbdRestrictUpdate,
+            searchHintMethod = searchHint,
+        )
+    }
+
+    private data class LocationManagerBundle(
+        val q: Method,
+        val s: Method,
+        val c: Method,
+        val r: Method?,
+        val speed: Method?,
+        val parkingEnum: Class<*>,
+    )
+
+    private data class CarAppBlockedBundle(
+        val constraintsBlocked: Method?,
+        val constraintsClass: Class<*>?,
+        val hostBlocked: Method?,
+    )
+
+    private fun resolveLocationManagerBundle(
+        classLoader: ClassLoader,
+        apkPath: String?,
+        parkingEnumHint: Class<*>?,
+    ): LocationManagerBundle? {
+        val candidates = linkedSetOf<String>()
+        apkPath?.let {
+            candidates += findDexClassNamesNearNeedle(it, "GH.LocationManager", "lib")
+            candidates += findDexClassNamesNearNeedle(it, "Keyboard/config enabled changed", "lib")
+            candidates += findDexClassNamesNearNeedle(it, "CAR_PARKED", "lhi")
+        }
+        candidates += listOf("lib", "lhu", "lhe")
+        if (parkingEnumHint != null) {
+            candidates += parkingEnumHint.simpleName
+        }
+
+        for (name in candidates) {
+            locationBundleFromClass(classLoader, name)?.let { bundle ->
+                ModuleLog.gearhead(
+                    "GH-DRIVE-010",
+                    "LocationManager via ${bundle.q.declaringClass.name}",
+                    always = true,
+                )
+                return bundle
+            }
+        }
+
+        if (apkPath == null) return null
+        val dexFiles = collectDexFiles(classLoader, listOf(apkPath), null)
+        val seen = linkedSetOf<String>()
+        for ((_, dex) in dexFiles) {
+            runCatching {
+                val entries = dex.entries()
+                while (entries.hasMoreElements()) {
+                    val name = normalizeDexClassName(entries.nextElement())
+                    if (!isObfuscatedGearheadClass(name) || !seen.add(name)) continue
+                    locationBundleFromClass(classLoader, name)?.let { bundle ->
+                        ModuleLog.gearhead(
+                            "GH-DRIVE-010",
+                            "LocationManager via shape ${bundle.q.declaringClass.name}",
+                            always = true,
+                        )
+                        return bundle
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun locationBundleFromClass(classLoader: ClassLoader, className: String): LocationManagerBundle? {
+        val clazz = loadObfuscatedClass(classLoader, className) ?: return null
+        if (clazz.isInterface || Modifier.isAbstract(clazz.modifiers)) return null
+        val q = clazz.declaredMethods.firstOrNull {
+            it.name == "q" &&
+                it.parameterCount == 0 &&
+                it.returnType == Boolean::class.javaPrimitiveType
+        } ?: return null
+        val s = clazz.declaredMethods.firstOrNull {
+            it.name == "s" &&
+                it.parameterCount == 0 &&
+                it.returnType == Boolean::class.javaPrimitiveType
+        } ?: return null
+        val c = clazz.declaredMethods.firstOrNull {
+            it.name == "c" &&
+                it.parameterCount == 0 &&
+                it.returnType.isEnum
+        } ?: return null
+        if (!isParkingEnum(c.returnType) && c.returnType.simpleName !in KNOWN_PARKING_ENUMS) return null
+        val r = clazz.declaredMethods.firstOrNull {
+            it.name == "r" &&
+                it.parameterCount == 0 &&
+                it.returnType == Boolean::class.javaPrimitiveType
+        }
+        val speed = clazz.declaredMethods.firstOrNull {
+            it.parameterCount == 0 &&
+                it.returnType == java.lang.Float::class.java &&
+                (it.name == "f" || it.name == "d")
+        }
+        return LocationManagerBundle(q, s, c, r, speed, c.returnType)
+    }
+
+    private fun resolveParkedOnlyRestricted(
+        classLoader: ClassLoader,
+        apkPath: String?,
+    ): Method? {
+        val candidates = linkedSetOf<String>()
+        apkPath?.let {
+            candidates += findDexClassNamesNearNeedle(it, "CarApp.H.Constraints", "jve")
+            candidates += findDexClassNamesNearNeedle(it, "ParkedOnlyOnClickListener onClick", "jve")
+        }
+        candidates += listOf("jve")
+        for (name in candidates) {
+            val clazz = loadObfuscatedClass(classLoader, name) ?: continue
+            val hit = clazz.declaredMethods.firstOrNull { isParkedOnlyRestrictedGate(it) }
+            if (hit != null) {
+                ModuleLog.gearhead(
+                    "GH-DRIVE-010",
+                    "parked-only gate ${clazz.name}.${hit.name}()",
+                    always = true,
+                )
+                return hit
+            }
+        }
+        return null
+    }
+
+    private fun resolveExtraSensorCallbacks(
+        classLoader: ClassLoader,
+        apkPath: String?,
+    ): List<Method> {
+        val seeds = linkedSetOf("lhs", "lic", "lht", "adyk", "lhp", "juv")
+        apkPath?.let {
+            seeds += findDexClassNamesNearNeedle(it, "GH.PreflightDriveStatus", "mdr")
+            seeds += findDexClassNamesNearNeedle(it, "GH.LocationManager", "lic")
+            seeds += findDexClassNamesNearNeedle(it, "Unable to setup driveStatusEventListener", "mdr")
+        }
+        val out = linkedSetOf<Method>()
+        for (name in seeds) {
+            val clazz = loadObfuscatedClass(classLoader, name) ?: continue
+            clazz.declaredMethods
+                .filter { isSensorCallback(it) && !Modifier.isAbstract(it.modifiers) }
+                .forEach { out += it }
+        }
+        return out.toList()
+    }
+
+    private fun resolveCarAppBlockedMethods(
+        classLoader: ClassLoader,
+        apkPath: String?,
+    ): CarAppBlockedBundle {
+        val candidates = linkedSetOf<String>()
+        apkPath?.let {
+            candidates += findDexClassNamesNearNeedle(it, "GH.CarApp", "juv")
+            candidates += findDexClassNamesNearNeedle(it, "Current status:", "jtg")
+        }
+        candidates += listOf("juv", "jtg")
+
+        var constraintsBlocked: Method? = null
+        var constraintsClass: Class<*>? = null
+        var hostBlocked: Method? = null
+
+        for (name in candidates) {
+            val clazz = loadObfuscatedClass(classLoader, name) ?: continue
+            if (constraintsBlocked == null) {
+                clazz.declaredMethods.firstOrNull { isCarAppKeyboardBlocked(it) }?.let { method ->
+                    constraintsBlocked = method
+                    constraintsClass = clazz
+                }
+            }
+            if (hostBlocked == null) {
+                clazz.declaredMethods.firstOrNull { isCarAppHostKeyboardGate(it) }?.let { method ->
+                    hostBlocked = method
+                }
+            }
+        }
+        return CarAppBlockedBundle(constraintsBlocked, constraintsClass, hostBlocked)
+    }
+
+    private fun resolveKeyboardRestrictionUpdate(
+        classLoader: ClassLoader,
+        apkPath: String?,
+    ): Method? {
+        val candidates = linkedSetOf<String>()
+        apkPath?.let {
+            candidates += findDexClassNamesNearNeedle(it, "isKeyboardAllowed", "gyr")
+        }
+        candidates += listOf("gyr", "gyq")
+        for (name in candidates) {
+            val clazz = loadObfuscatedClass(classLoader, name) ?: continue
+            val hit = clazz.declaredMethods.firstOrNull { isKeyboardRestrictionUpdate(it) }
+            if (hit != null) {
+                ModuleLog.gearhead(
+                    "GH-DRIVE-010",
+                    "keyboard restriction update ${clazz.name}.${hit.name}()",
+                    always = true,
+                )
+                return hit
+            }
+        }
+        return null
+    }
+
+    private fun resolveSearchHintMethod(classLoader: ClassLoader, apkPath: String?): Method? {
+        val candidates = linkedSetOf<String>()
+        apkPath?.let {
+            candidates += findDexClassNamesNearNeedle(it, "isKeyboardAllowed", "gyq")
+        }
+        candidates += listOf("gyq", "kab")
+        for (name in candidates) {
+            val clazz = loadObfuscatedClass(classLoader, name) ?: continue
+            clazz.declaredMethods.firstOrNull { isSearchHintBuilder(it, clazz) }?.let { return it }
+        }
+        return null
+    }
+
+    private fun findDexClassNamesNearNeedle(
+        apkPath: String,
+        needle: String,
+        preferredSimpleName: String? = null,
+    ): List<String> {
+        val names = linkedSetOf<String>()
+        if (!preferredSimpleName.isNullOrEmpty()) {
+            names.add(preferredSimpleName)
+        }
+        val classRegex = Regex("""L(?:defpackage/)?([a-z]{2,5});""")
+        val preferredDex = preferredSimpleName?.let { "L$it;" }
+        runCatching {
+            java.util.zip.ZipFile(File(apkPath)).use { zip ->
+                val dexNames = zip.entries().asSequence()
+                    .map { it.name }
+                    .filter { it == "classes.dex" || it.matches(Regex("classes\\d+\\.dex")) }
+                    .toList()
+                for (dexName in dexNames) {
+                    val entry = zip.getEntry(dexName) ?: continue
+                    val text = zip.getInputStream(entry).readBytes().toString(Charsets.ISO_8859_1)
+                    var idx = text.indexOf(needle)
+                    while (idx >= 0) {
+                        val start = (idx - 4096).coerceAtLeast(0)
+                        val end = (idx + needle.length + 4096).coerceAtMost(text.length)
+                        val slice = text.substring(start, end)
+                        if (preferredDex == null || slice.contains(preferredDex)) {
+                            for (match in classRegex.findAll(slice)) {
+                                names.add(match.groupValues[1])
+                            }
+                        }
+                        idx = text.indexOf(needle, idx + needle.length)
+                    }
+                }
+            }
+        }.onFailure {
+            ModuleLog.gearhead("GH-DRIVE-010", "dex anchor scan failed: ${it.message}", always = true)
+        }
+        return names.toList()
+    }
+
+    /**
+     * Gearhead 174663004+ DemandController (qfx-shaped) carries log tag GH.DemandController.
+     * Stale caches often have demand_l on a View false-positive but no demand_k — re-anchor here.
+     */
+    private fun enrichDemandAnchors(
+        ctx: HookContext,
+        base: DiscoveredTargets,
+    ): DiscoveredTargets {
+        if (base.demandOpen != null &&
+            base.demandTranscription?.declaringClass == base.demandOpen?.declaringClass
+        ) {
+            return base
+        }
+        val resolved = resolveDemandControllerTargets(
+            ctx,
+            baseOpen = base.demandOpen,
+            baseTranscription = base.demandTranscription,
+            baseVoice = base.voiceController,
+        )
+        return base.copy(
+            demandOpen = resolved.demandOpen,
+            demandTranscription = resolved.demandTranscription,
+            voiceController = resolved.voiceController ?: base.voiceController,
+        )
+    }
+
+    /** Last-chance demand open resolver for hook install when cache/scan missed demand_k. */
+    fun resolveDemandOpen(ctx: HookContext): Method? {
+        cached?.demandOpen?.let { return it }
+        return resolveDemandControllerTargets(ctx).demandOpen
+    }
+
+    private data class DemandControllerTargets(
+        val demandOpen: Method?,
+        val demandTranscription: Method?,
+        val voiceController: Class<*>?,
+    )
+
+    private fun resolveDemandControllerTargets(
+        ctx: HookContext,
+        baseOpen: Method? = null,
+        baseTranscription: Method? = null,
+        baseVoice: Class<*>? = null,
+    ): DemandControllerTargets {
+        if (baseOpen != null &&
+            baseTranscription?.declaringClass == baseOpen.declaringClass
+        ) {
+            return DemandControllerTargets(baseOpen, baseTranscription, baseVoice)
+        }
+
+        var demandOpen = baseOpen
+        var demandTranscription = baseTranscription
+        var voiceController = baseVoice
+
+        val apkPath = ctx.sourcePaths.firstOrNull { it.endsWith(".apk") && apkContainsDex(it) }
+            ?: ctx.sourcePath
+        for (className in findDemandControllerClassNamesNearAnchor(apkPath)) {
+            val hit = demandTargetsFromClass(ctx.classLoader, className, "anchor") ?: continue
+            if (demandOpen == null) demandOpen = hit.demandOpen
+            if (demandTranscription == null || demandTranscription.declaringClass != hit.voiceController) {
+                demandTranscription = hit.demandTranscription
+            }
+            if (voiceController == null) voiceController = hit.voiceController
+            if (demandOpen != null) break
+        }
+
+        if (demandOpen == null) {
+            val seen = mutableSetOf<String>()
+            val dexFiles = collectDexFiles(
+                ctx.classLoader,
+                ctx.sourcePaths.ifEmpty { listOf(ctx.sourcePath) },
+                ctx.packageName,
+            )
+            for ((_, dex) in dexFiles) {
+                var shapeHit: DemandControllerTargets? = null
+                runCatching {
+                    val entries = dex.entries()
+                    while (entries.hasMoreElements()) {
+                        val name = normalizeDexClassName(entries.nextElement())
+                        if (!isObfuscatedGearheadClass(name) || !seen.add(name)) continue
+                        shapeHit = demandTargetsFromClass(ctx.classLoader, name, "shape") ?: continue
+                        break
+                    }
+                }
+                val hit = shapeHit ?: continue
+                demandOpen = hit.demandOpen
+                demandTranscription = hit.demandTranscription
+                voiceController = hit.voiceController
+                break
+            }
+        }
+
+        if (demandOpen == null && demandTranscription != null &&
+            !looksLikeDemandController(demandTranscription.declaringClass, null)
+        ) {
+            demandTranscription = null
+        }
+        return DemandControllerTargets(demandOpen, demandTranscription, voiceController)
+    }
+
+    private fun demandTargetsFromClass(
+        classLoader: ClassLoader,
+        className: String,
+        via: String,
+    ): DemandControllerTargets? {
+        val clazz = loadObfuscatedClass(classLoader, className) ?: return null
+        if (!looksLikeDemandController(clazz, null)) return null
+        val open = clazz.declaredMethods.firstOrNull { isDemandOpenK(it) }
+            ?: clazz.declaredMethods.firstOrNull { isDemandOpenN(it) }
+            ?: return null
+        val transcription = clazz.declaredMethods.firstOrNull { isDemandTranscriptionL(it) }
+        ModuleLog.gearhead(
+            "GH-DRIVE-010",
+            "DemandController via $via ${clazz.name} open=${open.name} transcription=${transcription?.name}",
+            always = true,
+        )
+        return DemandControllerTargets(open, transcription, clazz)
+    }
+
+    /** Find obfuscated class names in the dex window around GH.DemandController log tag. */
+    private fun findDemandControllerClassNamesNearAnchor(apkPath: String): List<String> {
+        val names = linkedSetOf<String>()
+        val needles = listOf("GH.DemandController", "openDemandSpace:")
+        runCatching {
+            java.util.zip.ZipFile(File(apkPath)).use { zip ->
+                val dexNames = zip.entries().asSequence()
+                    .map { it.name }
+                    .filter { it == "classes.dex" || it.matches(Regex("classes\\d+\\.dex")) }
+                    .toList()
+                for (dexName in dexNames) {
+                    val entry = zip.getEntry(dexName) ?: continue
+                    val bytes = zip.getInputStream(entry).readBytes()
+                    val text = bytes.toString(Charsets.ISO_8859_1)
+                    for (needle in needles) {
+                        var idx = text.indexOf(needle)
+                        while (idx >= 0) {
+                            val start = (idx - 4096).coerceAtLeast(0)
+                            val end = (idx + needle.length + 4096).coerceAtMost(text.length)
+                            val slice = text.substring(start, end)
+                            val pattern = Regex("""L(?:defpackage/)?([a-z]{2,5});""")
+                            for (match in pattern.findAll(slice)) {
+                                names.add(match.groupValues[1])
+                            }
+                            idx = text.indexOf(needle, idx + needle.length)
+                        }
+                    }
+                }
+            }
+        }.onFailure {
+            ModuleLog.gearhead(
+                "GH-DRIVE-010",
+                "demand anchor scan failed: ${it.message}",
+                always = true,
+            )
+        }
+        return names.toList()
     }
 
     fun invalidate(context: Context? = resolveHostContext()) {
@@ -238,6 +802,7 @@ object GearheadSignatureDiscovery {
             locationWheelSpeedNonZero = method(TAG_LOC_S),
             locationParkingState = method(TAG_LOC_C),
             locationSpeed = method(TAG_LOC_F),
+            locationConfigAllowed = method(TAG_LOC_R),
             parkingEnumClass = clazz(TAG_PARK_ENUM),
             assistantKeyboardEnabled = method(TAG_ASSIST_KBD),
             carUiTouchscreen = method(TAG_CAR_UI_A),
@@ -261,6 +826,9 @@ object GearheadSignatureDiscovery {
             demandOpenCause = method(TAG_DEMAND_B),
             textFieldCtor = ctor(TAG_TEXT_FIELD_CTOR),
             keyboardRestrictionCtor = ctor(TAG_KBD_RESTRICT_CTOR),
+            keyboardRestrictionUpdate = method(TAG_KBD_RESTRICT_UPDATE),
+            carAppHostKeyboardBlocked = method(TAG_CAR_APP_HOST_BLOCKED),
+            parkedOnlyRestricted = method(TAG_PARKED_ONLY_RESTRICTED),
             searchHintMethod = method(TAG_SEARCH_HINT_D),
             keyboardCallbackInterface = clazz(TAG_KBD_CALLBACK),
             fromCache = true,
@@ -319,6 +887,8 @@ object GearheadSignatureDiscovery {
         var demandL: Method? = null
         var textFieldCtor: Constructor<*>? = null
         var kbdRestrictCtor: Constructor<*>? = null
+        var kbdRestrictUpdate: Method? = null
+        var carAppHostBlocked: Method? = null
         var searchHint: Method? = null
         var kbdCallback: Class<*>? = null
 
@@ -431,6 +1001,12 @@ object GearheadSignatureDiscovery {
                         if (carAppBlocked == null && isCarAppKeyboardBlocked(method)) {
                             carAppBlocked = method
                             carAppConstraints = clazz
+                        }
+                        if (carAppHostBlocked == null && isCarAppHostKeyboardGate(method)) {
+                            carAppHostBlocked = method
+                        }
+                        if (kbdRestrictUpdate == null && isKeyboardRestrictionUpdate(method)) {
+                            kbdRestrictUpdate = method
                         }
                     }
 
@@ -569,6 +1145,8 @@ object GearheadSignatureDiscovery {
             demandOpenCause = demandOpenCause,
             textFieldCtor = textFieldCtor,
             keyboardRestrictionCtor = kbdRestrictCtor,
+            keyboardRestrictionUpdate = kbdRestrictUpdate,
+            carAppHostKeyboardBlocked = carAppHostBlocked,
             searchHintMethod = searchHint,
             keyboardCallbackInterface = kbdCallback,
             fromCache = false,
@@ -641,6 +1219,9 @@ object GearheadSignatureDiscovery {
                 "voice=${t.voiceController?.name} " +
                 "demandOpen=${t.demandOpen?.declaringClass?.simpleName} " +
                 "carAppBlocked=${t.carAppKeyboardBlocked != null} " +
+                "carAppHost=${t.carAppHostKeyboardBlocked != null} " +
+                "locQ=${t.locationKeyboardEnabled != null} " +
+                "kbdUpdate=${t.keyboardRestrictionUpdate != null} " +
                 "cache=${t.fromCache}",
             always = true,
         )
@@ -679,11 +1260,26 @@ object GearheadSignatureDiscovery {
 
     private fun isParkingEnum(clazz: Class<*>): Boolean {
         if (!clazz.isEnum) return false
+        if (clazz.simpleName in KNOWN_PARKING_ENUMS) return true
         // Avoid enumConstants — it runs enum static init and can poison classes like kwv
         // (PhenotypeContext not ready during early LSPosed hook install).
         return runCatching {
             clazz.declaredFields.any { it.name == "CAR_PARKED" }
         }.getOrDefault(false)
+    }
+
+    private val KNOWN_PARKING_ENUMS = setOf("lhi", "lhb", "lht")
+
+    private fun isParkedOnlyRestrictedGate(method: Method): Boolean {
+        if (!Modifier.isStatic(method.modifiers)) return false
+        if (method.parameterCount != 0) return false
+        if (method.returnType != Boolean::class.javaPrimitiveType) return false
+        if (method.name != "b") return false
+        val clazz = method.declaringClass
+        if (clazz.name.contains('$')) return false
+        return clazz.declaredFields.any {
+            it.type.name == "android.content.ComponentName" && !Modifier.isStatic(it.modifiers)
+        }
     }
 
     private fun isKeyboardCallbackInterface(clazz: Class<*>): Boolean {
@@ -742,6 +1338,16 @@ object GearheadSignatureDiscovery {
             !Modifier.isAbstract(method.modifiers)
     }
 
+    /** qfx.k() synthetic bridge — real openDemandSpace lives on n(int). */
+    private fun isDemandOpenN(method: Method): Boolean {
+        return method.parameterCount == 1 &&
+            method.parameterTypes[0] == Int::class.javaPrimitiveType &&
+            method.returnType == Void.TYPE &&
+            method.name == "n" &&
+            !Modifier.isStatic(method.modifiers) &&
+            !Modifier.isAbstract(method.modifiers)
+    }
+
     private fun isDemandTranscriptionL(method: Method): Boolean {
         return method.parameterCount == 1 &&
             method.parameterTypes[0] == Int::class.javaPrimitiveType &&
@@ -790,6 +1396,32 @@ object GearheadSignatureDiscovery {
             clazz.declaredFields.count {
                 it.type == java.lang.Boolean::class.java && !Modifier.isStatic(it.modifiers)
             } >= 1
+    }
+
+    private fun isCarAppHostKeyboardGate(method: Method): Boolean {
+        if (!Modifier.isStatic(method.modifiers)) return false
+        if (method.parameterCount != 0) return false
+        if (method.returnType != Boolean::class.javaPrimitiveType) return false
+        if (method.name != "b") return false
+        if (isCarAppKeyboardBlocked(method)) return false
+        val clazz = method.declaringClass
+        if (clazz.name.contains('$')) return false
+        if (clazz.simpleName == "ahhr") return false
+        return clazz.declaredMethods.count {
+            Modifier.isStatic(it.modifiers) &&
+                it.parameterCount == 0 &&
+                it.returnType == Boolean::class.javaPrimitiveType
+        } == 1
+    }
+
+    private fun isKeyboardRestrictionUpdate(method: Method): Boolean {
+        if (method.parameterCount != 2) return false
+        if (method.parameterTypes[1] != Boolean::class.javaPrimitiveType) return false
+        if (method.returnType != Void.TYPE) return false
+        if (Modifier.isStatic(method.modifiers)) return false
+        return method.declaringClass.declaredFields.any {
+            it.type == Boolean::class.javaPrimitiveType && !Modifier.isStatic(it.modifiers)
+        }
     }
 
     private fun isCarAppKeyboardBlocked(method: Method): Boolean {
@@ -869,6 +1501,9 @@ object GearheadSignatureDiscovery {
             candidates += normalized.removePrefix("defpackage.")
         }
         for (candidate in candidates) {
+            // Avoid running DemandController/Voice static init during discovery — it can fail
+            // early in LSPosed hook install and hide otherwise valid hook targets (qfx on 174663004).
+            runCatching { return Class.forName(candidate, false, classLoader) }
             runCatching { return classLoader.loadClass(candidate) }
         }
         return null

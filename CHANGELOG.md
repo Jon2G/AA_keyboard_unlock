@@ -4,6 +4,28 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **`scripts/check-maps-version.sh`** — compare device Maps `versionCode` to `maps-manifest.json`
+- **`scripts/capture-maps-tap-log.sh`** — DHU tap log capture + triage
+- **`scripts/maps-dex-gate.sh`** — offline dex discovery gate via `MapsDiscoveryFixtureTest`
+- **`scripts/maps-integration-matrix.sh`** — sideload archived Maps APKs + triage on test AVD
+- **`scripts/bootstrap-test-avd.sh`** — rooted AVD preflight (rootAVD + Magisk)
+- **`OfflineMapsDiscovery`** + **`MapsDiscoveryFixtureTest`** — dex regression on archived APK fixtures
+- **`.cursor/projects/AA_keyboard_unlock/docs/test-avd-lab.md`** — Pixel 10 Pro XL rooted AVD (rootAVD + AlwaysTrustUserCerts + LSPosed + DHU)
+- **`.github/workflows/maps-dex-gate.yml`** — optional CI dex gate (self-hosted / adb required)
+
+### Changed
+
+- **`DiscoveryCache` schema v17** — car-params patch matches upper/lower single-letter bool pairs on all safe car-param getters (not only `getCarParameters` name)
+- **`DiscoveryCache` schema v16** — car-params patch accepts renamed single-letter bool pair on `getCarParameters()` return types (not only `A`/`c`)
+- **`triage_log.sh`** — exits non-zero when critical checks fail (enables matrix chaining)
+- **`dhu-common.sh`** — skip head unit server restart when already running (fixes DHU transport disconnect)
+
+### Fixed
+
+- Voice-only regression when R8 renames car-params bool fields away from `A`/`c` but keeps uppercase/lowercase single-letter pair on keyboard car-params type
+
 ## [2.2.0] - 2026-08-11
 
 Maps **26.33** on Android Auto **17.4**: shape-first discovery without startup ANR, heap-corruption fixes, and deferred cold scan.

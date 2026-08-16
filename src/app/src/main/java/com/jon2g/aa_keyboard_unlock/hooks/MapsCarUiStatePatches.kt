@@ -1,6 +1,7 @@
 package com.jon2g.aa_keyboard_unlock.hooks
 
 import com.jon2g.aa_keyboard_unlock.ModuleLog
+import com.jon2g.aa_keyboard_unlock.xposed.Reflect
 import java.lang.reflect.Constructor
 import java.lang.reflect.Modifier
 
@@ -35,18 +36,140 @@ object MapsCarUiStatePatches {
     }
 
     /**
-     * Force mic/keyboard restriction flags false. Rebuilds via constructor when fields are final.
+     * Force mic/keyboard restriction flags false and normalize voice-only hint text.
+     * Rebuilds via constructor when fields are final.
      */
     fun clearRestrictions(state: Any): Any? {
         if (!looksLikeCarSearchUiState(state)) return null
         val text = state.toString()
         val micRestricted = text.contains("isMicRestricted=true")
         val keyboardRestricted = text.contains("isKeyboardRestricted=true")
-        if (!micRestricted && !keyboardRestricted) return null
-        return rebuildWithRestrictionsCleared(state, text)
+        val voiceHint = hintNeedsKeyboardReplacement(parseHintFromToString(text))
+        if (!micRestricted && !keyboardRestricted && !voiceHint) return null
+        return rebuildWithRestrictionsCleared(state, text, forceSearchHint = voiceHint)
     }
 
-    private fun rebuildWithRestrictionsCleared(state: Any, text: String): Any? {
+    /**
+     * Walk live activity/service object graphs and patch UiState fields holding voice-only hints
+     * or restriction flags. Covers UiState built before hooks installed.
+     */
+    fun sweepLiveUiStates(): Int {
+        var patched = 0
+        val roots = mutableListOf<Any>()
+        runCatching {
+            val atClass = Class.forName("android.app.ActivityThread")
+            val thread = Reflect.callStaticMethod(atClass, "currentActivityThread")
+            (Reflect.getObjectField(thread, "mActivities") as? Map<*, *>)?.values?.forEach { record ->
+                runCatching {
+                    Reflect.getObjectField(record, "activity")?.let { roots.add(it) }
+                }
+            }
+            (Reflect.getObjectField(thread, "mServices") as? Map<*, *>)?.values?.forEach { record ->
+                runCatching {
+                    Reflect.getObjectField(record, "service")?.let { roots.add(it) }
+                }
+            }
+        }.onFailure {
+            ModuleLog.maps(
+                "MAPS-DRIVE-012",
+                "runtime UiState sweep root collect failed: ${it.message}",
+                always = true,
+            )
+        }
+        val seen = mutableSetOf<Int>()
+        for (root in roots) {
+            runCatching {
+                patched += sweepUiStateInObjectGraph(root, seen, depth = 0, maxDepth = 9)
+            }.onFailure {
+                ModuleLog.maps(
+                    "MAPS-DRIVE-012",
+                    "runtime UiState sweep skipped ${root.javaClass.name}: ${it.message}",
+                    always = true,
+                )
+            }
+        }
+        if (patched > 0) {
+            ModuleLog.maps(
+                "MAPS-DRIVE-012",
+                "runtime UiState sweep patched x$patched",
+                always = true,
+            )
+        }
+        return patched
+    }
+
+    private fun sweepUiStateInObjectGraph(
+        obj: Any,
+        seen: MutableSet<Int>,
+        depth: Int,
+        maxDepth: Int,
+    ): Int {
+        val id = System.identityHashCode(obj)
+        if (!seen.add(id)) return 0
+        if (depth > maxDepth) return 0
+
+        var patched = 0
+        val clazz = obj.javaClass
+        if (clazz.name.startsWith("java.") || clazz.name.startsWith("android.view.")) return 0
+
+        for (field in clazz.declaredFields) {
+            if (Modifier.isStatic(field.modifiers)) continue
+            runCatching {
+                field.isAccessible = true
+                val value = field.get(obj) ?: return@runCatching
+                when {
+                    looksLikeCarSearchUiState(value) -> {
+                        val updated = clearRestrictions(value)
+                        if (updated != null && updated !== value) {
+                            field.set(obj, updated)
+                            patched++
+                            ModuleLog.maps(
+                                "MAPS-DRIVE-012",
+                                "runtime UiState sweep ${clazz.simpleName}.${field.name} " +
+                                    "hint=${parseHintFromToString(updated.toString()).take(40)}",
+                                always = true,
+                            )
+                        }
+                    }
+                    shouldDescend(value) ->
+                        patched += sweepUiStateInObjectGraph(value, seen, depth + 1, maxDepth)
+                }
+            }
+        }
+        return patched
+    }
+
+    private fun shouldDescend(value: Any): Boolean {
+        val name = value.javaClass.name
+        if (value is String || value.javaClass.isPrimitive) return false
+        if (name.startsWith("java.") || name.startsWith("android.view.")) return false
+        return true
+    }
+
+    private fun parseHintFromToString(text: String): String =
+        HINT_RE.find(text)?.groupValues?.getOrNull(1) ?: ""
+
+    private fun hintNeedsKeyboardReplacement(hint: String): Boolean =
+        hint.contains("voice only", ignoreCase = true) ||
+            hint.contains("can't use keyboard", ignoreCase = true) ||
+            hint.contains("cant use keyboard", ignoreCase = true)
+
+    private fun preferredSearchHint(): String {
+        val searchId = MapsInstallProbe.searchHintResId
+        if (searchId == 0) return "Search"
+        return runCatching {
+            val atClass = Class.forName("android.app.ActivityThread")
+            val app = Reflect.callStaticMethod(atClass, "currentApplication")
+            val res = Reflect.callMethod(app, "getResources")
+            Reflect.callMethod(res, "getString", searchId) as? String
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Search"
+    }
+
+    private fun rebuildWithRestrictionsCleared(
+        state: Any,
+        text: String,
+        forceSearchHint: Boolean,
+    ): Any? {
         val clazz = state.javaClass
         val ctor = clazz.declaredConstructors.firstOrNull { ctor ->
             isCarSearchUiStateConstructor(ctor.parameterTypes)
@@ -54,7 +177,10 @@ object MapsCarUiStatePatches {
 
         val query = QUERY_RE.find(text)?.groupValues?.getOrNull(1) ?: ""
         val cursor = CURSOR_RE.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
-        val hint = HINT_RE.find(text)?.groupValues?.getOrNull(1) ?: ""
+        var hint = parseHintFromToString(text)
+        if (forceSearchHint || hintNeedsKeyboardReplacement(hint)) {
+            hint = preferredSearchHint()
+        }
         ctor.isAccessible = true
         val params = ctor.parameterTypes
         val iconParamType = if (params.size > 5) params[5] else null
@@ -77,8 +203,8 @@ object MapsCarUiStatePatches {
         val rebuilt = runCatching { ctor.newInstance(*args) }.getOrNull() ?: return null
         ModuleLog.maps(
             "MAPS-DRIVE-012",
-            "UiState rebuild: cleared mic/keyboard restrictions on ${clazz.simpleName}",
-            always = true
+            "UiState rebuild: cleared restrictions on ${clazz.simpleName} hint=\"${hint.take(40)}\"",
+            always = true,
         )
         return rebuilt
     }
@@ -117,6 +243,13 @@ object MapsCarUiStatePatches {
         if (args.size >= 5 && args[4] == true) {
             args[4] = false
             forced++
+        }
+        if (args.size >= 3 && args[2] is String) {
+            val hint = args[2] as String
+            if (hintNeedsKeyboardReplacement(hint)) {
+                args[2] = preferredSearchHint()
+                forced++
+            }
         }
         return forced
     }

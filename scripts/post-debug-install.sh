@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# After installing the debug module, reset target apps, adb, DHU, and scrcpy.
+# After installing the debug module, reset target apps, adb, and DHU.
 #
-# DHU and scrcpy are started here and should stay running for the whole debug
-# session. Do not stop or restart them until the next debug reinstall (when this
-# script runs again). Only post-debug-install.sh should kill them.
+# DHU is started here and should stay running for the whole debug session.
+# Do not stop or restart it until the next debug reinstall (when this script runs again).
+# Only post-debug-install.sh should kill desktop-head-unit.
 #
 # Usage: ./scripts/post-debug-install.sh
 set -euo pipefail
@@ -13,18 +13,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/dhu-common.sh"
 
 DHU_LOG="${DHU_LOG:-/tmp/aa-keyboard-unlock-dhu.log}"
-SCRCPY_LOG="${SCRCPY_LOG:-/tmp/aa-keyboard-unlock-scrcpy.log}"
 
 stop_debug_tools() {
   if pgrep -f desktop-head-unit >/dev/null 2>&1; then
     echo "Stopping existing desktop-head-unit..."
     pkill -f desktop-head-unit || true
-    sleep 1
-  fi
-
-  if pgrep -x scrcpy >/dev/null 2>&1; then
-    echo "Stopping existing scrcpy..."
-    pkill -x scrcpy || true
     sleep 1
   fi
 }
@@ -56,46 +49,30 @@ launch_in_terminal() {
 }
 
 launch_dhu() {
-  local dhu_cmd
-  dhu_cmd="$(dhu_terminal_command)"
-  echo "Starting desktop-head-unit in Terminal (USB -u)..."
+  local output dhu_cmd transport_line
+  output="$(dhu_terminal_command)"
+  transport_line="$(printf '%s\n' "$output" | awk '/^DHU transport:/ { line = $0 } END { print line }')"
+  dhu_cmd="$(printf '%s\n' "$output" | tail -1)"
+  echo "Starting desktop-head-unit in Terminal (${transport_line:-see log})..."
   launch_in_terminal "${dhu_cmd} 2>&1 | tee -a \"$DHU_LOG\""
 }
 
-launch_scrcpy() {
-  if ! command -v scrcpy >/dev/null 2>&1; then
-    echo "WARNING: scrcpy not found on PATH; skipping." >&2
-    return 0
-  fi
-
-  echo "Starting scrcpy in Terminal..."
-  launch_in_terminal "scrcpy 2>&1 | tee -a \"$SCRCPY_LOG\""
-}
-
-verify_debug_tools() {
-  local ok=true
-
+verify_dhu() {
   if wait_for_process desktop-head-unit 25; then
     echo "desktop-head-unit is running."
-  else
-    echo "ERROR: desktop-head-unit did not stay running." >&2
-    ok=false
+    return 0
   fi
-
-  if command -v scrcpy >/dev/null 2>&1; then
-    if wait_for_process 'scrcpy' 15 && pgrep -x scrcpy >/dev/null 2>&1; then
-      echo "scrcpy is running."
-    else
-      echo "ERROR: scrcpy did not stay running." >&2
-      ok=false
-    fi
-  fi
-
-  $ok
+  echo "ERROR: desktop-head-unit did not stay running." >&2
+  return 1
 }
 
 if ! command -v adb >/dev/null 2>&1; then
   echo "ERROR: adb not found." >&2
+  exit 1
+fi
+
+if ! ensure_adb_target; then
+  echo "ERROR: No adb device ready. Start the test AVD or connect a device." >&2
   exit 1
 fi
 
@@ -112,18 +89,23 @@ fi
 stop_debug_tools
 
 echo "Force-stopping Android Auto and Maps..."
-adb shell am force-stop com.google.android.projection.gearhead
-adb shell am force-stop com.google.android.apps.maps
+adb_cmd shell am force-stop com.google.android.projection.gearhead
+adb_cmd shell am force-stop com.google.android.apps.maps
 
 refresh_adb_connection
 
+echo "Preparing DHU session (head unit server + adb forward)..."
+if ! prepare_dhu_session; then
+  echo "WARNING: Head unit server not confirmed — DHU may disconnect immediately." >&2
+  echo "  On the emulator: Android Auto → ⋮ → Developer settings → Start head unit server" >&2
+fi
+
 launch_dhu
 sleep 3
-launch_scrcpy
 
-if verify_debug_tools; then
+if verify_dhu; then
   echo "Post-debug install steps complete."
 else
-  echo "Post-debug install finished with errors. Check $DHU_LOG and $SCRCPY_LOG." >&2
+  echo "Post-debug install finished with errors. Check $DHU_LOG." >&2
   exit 1
 fi

@@ -11,6 +11,25 @@ Reverse-engineered originally from AA **17.1.662404-release**. As of **v2.x**, h
 
 Workspace notes: `.cursor/projects/AA_keyboard_unlock/docs/gearhead-17.3-discovery.md`.
 
+## Driving Signal Probe (validation)
+
+Projected lab app: [`repos/DrivingSignalProbe`](../../../../repos/DrivingSignalProbe). Methodology: [.cursor/projects/AA_keyboard_unlock/docs/driving-signal-probe.md](../../../../.cursor/projects/AA_keyboard_unlock/docs/driving-signal-probe.md).
+
+Use probe readings to decide **where** to patch, not whether DHU telemetry works:
+
+| Probe result | Patch implication |
+|--------------|-----------------|
+| `vehicle_mps` tracks DHU `speed N`, Maps hint still voice-only | **Prioritize sensor types 2/11**; Maps `kur`/`UiState` hooks are secondary |
+| `vehicle_mps` stale, `gps_mps` moves (real car) | Document phone-fallback; sensor spoof may be insufficient alone |
+| Vehicle + Phone agree, Maps still restricted | Maps carParams / UiState sweep still needed **after** sensor spoof |
+| Probe `moving=true`, module enabled, keyboard still locked | Hook install timing or Maps open path (`rek`/`qhf`), not upstream signal |
+
+Log correlation:
+
+```bash
+adb logcat -v time | rg 'DrivingSignalProbe|AAKeyboardUnlock|GH-MAPS|MAPS-DRIVE'
+```
+
 ## Tested AA versions
 
 | versionName | versionCode | Notes |

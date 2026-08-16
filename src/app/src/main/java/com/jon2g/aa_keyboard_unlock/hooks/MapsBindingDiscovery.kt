@@ -180,23 +180,54 @@ object MapsBindingDiscovery {
         return boolFields.size in 2..12
     }
 
-    fun discoverCarParamsPatch(type: Class<*>): CarParamsPatch? {
+    fun discoverCarParamsPatch(type: Class<*>, getter: Method? = null): CarParamsPatch? {
         if (!isCarParamsShape(type)) return null
         val boolFields = boolInstanceFields(type)
         if (boolFields.size < 2) return null
         val byName = boolFields.associateBy { it.name }
-        // Only patch types with the stable keyboard car-params field pair — never guess from
-        // arbitrary first/second bools (navigation/ads hubs share shape but corrupt heap).
         if ("A" in byName && "c" in byName) {
             return CarParamsPatch(type, "A", "c")
+        }
+        // Keyboard car-params types use a single upper + lower bool field pair; R8 may
+        // rename letters away from A/c while keeping the shape on getCarParameters-like getters.
+        if (getter != null) {
+            val upper = boolFields.filter { it.name.length == 1 && it.name[0].isUpperCase() }
+            val lower = boolFields.filter { it.name.length == 1 && it.name[0].isLowerCase() }
+            if (upper.isNotEmpty() && lower.isNotEmpty()) {
+                return CarParamsPatch(type, upper.first().name, lower.first().name)
+            }
         }
         return null
     }
 
     fun findKeyboardOpenerField(headerClass: Class<*>): Field? {
-        return headerClass.declaredFields.firstOrNull { field ->
-            !Modifier.isStatic(field.modifiers) && isKeyboardOpenerFieldType(field.type)
+        return headerClass.declaredFields
+            .filter { field ->
+                !Modifier.isStatic(field.modifiers) && isPlausibleOpenerFieldType(field.type)
+            }
+            .maxByOrNull { scoreOpenerField(it) }
+    }
+
+    private fun isPlausibleOpenerFieldType(type: Class<*>): Boolean {
+        if (type.isPrimitive) return false
+        if (type == String::class.java || type == Integer::class.java || type == Int::class.java) {
+            return false
         }
+        if (Number::class.java.isAssignableFrom(type)) return false
+        return isKeyboardOpenerFieldType(type)
+    }
+
+    private fun scoreOpenerField(field: Field): Int {
+        var score = 0
+        val type = field.type
+        when {
+            isKeyboardOpenerInterface(type) -> score += 100
+            isRekOverlayShapeStrict(type) -> score += 80
+            isRekOverlayShapeLoose(type) -> score += 60
+            MapsInstallProbe.isRekLikeType(type) -> score += 40
+        }
+        if (type.isInterface) score += 20
+        return score
     }
 
     fun isKeyboardOpenerFieldType(type: Class<*>): Boolean =
@@ -217,8 +248,10 @@ object MapsBindingDiscovery {
 
     fun findSearchHeaderTap(headerClass: Class<*>): MapsSignatureDiscovery.SearchHeaderTap? {
         if (MapsSignatureDiscovery.isCoroutineLike(headerClass)) return null
+        if (View::class.java.isAssignableFrom(headerClass)) return null
         val openerField = findKeyboardOpenerField(headerClass) ?: return null
         val tapMethod = findSearchHeaderTapMethod(headerClass) ?: return null
+        if (scoreTapMethod(tapMethod) < 4) return null
         return MapsSignatureDiscovery.SearchHeaderTap(
             headerClass = headerClass,
             tapMethod = tapMethod,
@@ -310,14 +343,20 @@ object MapsBindingDiscovery {
                 (it.type == Boolean::class.javaPrimitiveType || it.type == Boolean::class.java)
         }
 
-    fun findMicPassthroughMethods(headerClass: Class<*>, tapMethod: Method): List<Method> =
+    fun findMicPassthroughMethods(
+        headerClass: Class<*>,
+        tapMethod: Method,
+        excludedMethodNames: Set<String> = setOf(tapMethod.name),
+    ): List<Method> =
         walkMethods(headerClass).filter { method ->
             !Modifier.isStatic(method.modifiers) &&
                 !Modifier.isAbstract(method.modifiers) &&
                 method.parameterCount == 0 &&
                 method.returnType == Void.TYPE &&
                 method !== tapMethod &&
-                method.name !in EXCLUDED_OBJECT_METHODS
+                method.name !in excludedMethodNames &&
+                method.name !in EXCLUDED_OBJECT_METHODS &&
+                method.name !in EXCLUDED_TAP_METHOD_NAMES
         }.sortedBy { it.name.length }.take(2).toList()
 
     private fun scoreTapMethod(method: Method): Int {
@@ -336,6 +375,24 @@ object MapsBindingDiscovery {
     )
 
     private val EXCLUDED_TAP_METHOD_NAMES = setOf(
-        "getClass", "equals", "registerNativeAllocation", "registerNativeAllocation$",
+        "getClass",
+        "equals",
+        "registerNativeAllocation",
+        "registerNativeAllocation$",
+        "onAttachedToWindow",
+        "onDetachedFromWindow",
+        "onCreate",
+        "onDestroy",
+        "onStart",
+        "onStop",
+        "onResume",
+        "onPause",
+        "onBackInvoked",
+        "onScreenCaptured",
+        "requestLayout",
+        "invalidate",
+        "layout",
+        "draw",
+        "measure",
     )
 }

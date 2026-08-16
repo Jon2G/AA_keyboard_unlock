@@ -78,6 +78,17 @@ object MapsCarContext {
         className == "com.google.android.maps.MapsActivity" ||
             className.endsWith(".MapsActivity")
 
+    /**
+     * Deferred hook install can miss the first GhostActivity resume. Resync from ActivityThread
+     * so behavioral hooks stay armed for DHU / AA projected Maps.
+     */
+    fun bootstrapProjectedUiFromActivityThread(): Boolean {
+        if (ghostActivityCount > 0) return false
+        if (!hasGhostActivityInProcess()) return false
+        ghostActivityCount = 1
+        return true
+    }
+
     /** Behavioral hooks: :car process or GhostActivity on screen — not phone MapsActivity. */
     fun shouldApplyBehavioralHooks(): Boolean {
         if (!ModulePrefs.isEnabled()) return false

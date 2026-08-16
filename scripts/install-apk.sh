@@ -5,6 +5,10 @@
 # Usage: ./scripts/install-apk.sh <apk-path> [package-name]
 set -euo pipefail
 
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/dhu-common.sh
+source "$ROOT/scripts/dhu-common.sh"
+
 APK="${1:?APK path required}"
 PKG="${2:-com.jon2g.aa_keyboard_unlock}"
 
@@ -18,8 +22,13 @@ if ! command -v adb >/dev/null 2>&1; then
   exit 1
 fi
 
+if ! ensure_adb_target; then
+  echo "ERROR: No adb device ready." >&2
+  exit 1
+fi
+
 output=""
-if output=$(adb install -r "$APK" 2>&1); then
+if output=$(adb_cmd install -r "$APK" 2>&1); then
   echo "$output"
   exit 0
 fi
@@ -27,8 +36,8 @@ fi
 if echo "$output" | grep -qiE 'INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match'; then
   echo "$output"
   echo "Signature mismatch — uninstalling $PKG, then installing debug build..."
-  adb uninstall "$PKG"
-  adb install "$APK"
+  adb_cmd uninstall "$PKG"
+  adb_cmd install "$APK"
 else
   echo "$output" >&2
   exit 1
