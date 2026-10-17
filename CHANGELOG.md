@@ -4,33 +4,35 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-### Changed
+## [2.3.0] - 2026-10-17
 
-- **Upstream-first driving signal** — primary product goal is HU→Gearhead type 2/11 + LocationManager; Maps behavioral hooks temporary until gearhead-only proof PASS ([DESIGN_GOALS.md](docs/DESIGN_GOALS.md), evidence in `.cursor/projects/AA_keyboard_unlock/docs/driving-signal-evidence.md`)
-- **`DiscoveryCache` schema v27** — Gearhead `kbd_force_disabled` (AppDecor phenotype re-lock)
-- **Gearhead `lib.s()` polarity** — force **true** (unlimited/parked-allowed on 17.4), not false
-- **`GH-SENSOR-011`** — always-on type 11 orig/cleared/bit logging for lab correlation
+Upstream-first driving signal on Android Auto **18.0** + Maps **26.42**: harden Gearhead type 2/11 spoof and LocationManager gates; keep Maps behavioral hooks until gearhead-only proof PASSes.
 
 ### Added
 
+- **`GH-SENSOR-011`** — always-on Gearhead type-11 (driving-status) orig/cleared/bit logging for lab correlation
+- Gearhead discovery for phenotype **`ContentBrowse__keyboard_force_disabled`** (`kbd_force_disabled` / AppDecor re-lock)
 - **`scripts/check-maps-version.sh`** — compare device Maps `versionCode` to `maps-manifest.json`
 - **`scripts/capture-maps-tap-log.sh`** — DHU tap log capture + triage
 - **`scripts/maps-dex-gate.sh`** — offline dex discovery gate via `MapsDiscoveryFixtureTest`
 - **`scripts/maps-integration-matrix.sh`** — sideload archived Maps APKs + triage on test AVD
 - **`scripts/bootstrap-test-avd.sh`** — rooted AVD preflight (rootAVD + Magisk)
 - **`OfflineMapsDiscovery`** + **`MapsDiscoveryFixtureTest`** — dex regression on archived APK fixtures
-- **`.cursor/projects/AA_keyboard_unlock/docs/test-avd-lab.md`** — Pixel 10 Pro XL rooted AVD (rootAVD + AlwaysTrustUserCerts + LSPosed + DHU)
 - **`.github/workflows/maps-dex-gate.yml`** — optional CI dex gate (self-hosted / adb required)
 
 ### Changed
 
-- **`DiscoveryCache` schema v17** — car-params patch matches upper/lower single-letter bool pairs on all safe car-param getters (not only `getCarParameters` name)
-- **`DiscoveryCache` schema v16** — car-params patch accepts renamed single-letter bool pair on `getCarParameters()` return types (not only `A`/`c`)
+- **Upstream-first product strategy** — primary goal is HU→Gearhead sensors (types 2+11) + LocationManager; Maps behavioral hooks are temporary until gearhead-only proof PASS ([DESIGN_GOALS.md](docs/DESIGN_GOALS.md))
+- **`DiscoveryCache` schema v27** — persists `kbd_force_disabled`; invalidates older Gearhead caches
+- **Gearhead `lib.s()` polarity** — force **true** (unlimited/parked-allowed), not false
+- **`DiscoveryCache` schema v17** — car-params patch matches upper/lower single-letter bool pairs on all safe car-param getters
+- **`DiscoveryCache` schema v16** — car-params patch accepts renamed single-letter bool pair on `getCarParameters()` return types
 - **`triage_log.sh`** — exits non-zero when critical checks fail (enables matrix chaining)
 - **`dhu-common.sh`** — skip head unit server restart when already running (fixes DHU transport disconnect)
 
 ### Fixed
 
+- AppDecor phenotype path that could OR type-11 keyboard-lock bit back on after sensor spoof
 - Voice-only regression when R8 renames car-params bool fields away from `A`/`c` but keeps uppercase/lowercase single-letter pair on keyboard car-params type
 
 ## [2.2.0] - 2026-08-11
