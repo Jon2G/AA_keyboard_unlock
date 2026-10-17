@@ -48,6 +48,9 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # Google removed the legacy `tools` package; do not request it.
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
 
       - name: Resolve version
         id: version
