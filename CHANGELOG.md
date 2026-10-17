@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- **Upstream-first driving signal** — primary product goal is HU→Gearhead type 2/11 + LocationManager; Maps behavioral hooks temporary until gearhead-only proof PASS ([DESIGN_GOALS.md](docs/DESIGN_GOALS.md), evidence in `.cursor/projects/AA_keyboard_unlock/docs/driving-signal-evidence.md`)
+- **`DiscoveryCache` schema v27** — Gearhead `kbd_force_disabled` (AppDecor phenotype re-lock)
+- **Gearhead `lib.s()` polarity** — force **true** (unlimited/parked-allowed on 17.4), not false
+- **`GH-SENSOR-011`** — always-on type 11 orig/cleared/bit logging for lab correlation
+
 ### Added
 
 - **`scripts/check-maps-version.sh`** — compare device Maps `versionCode` to `maps-manifest.json`

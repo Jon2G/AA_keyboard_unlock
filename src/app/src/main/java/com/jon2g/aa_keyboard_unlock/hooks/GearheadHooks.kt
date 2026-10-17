@@ -85,6 +85,7 @@ object GearheadHooks {
             profiler.cacheResult = if (targets.fromCache) "HIT" else "MISS"
             profiler.phase("hooks_install") {
                 hookSensorCallbacks(ctx)
+                hookKeyboardForceDisabled(ctx)
                 hookLocationManager(ctx)
                 hookInputMethodFragment(ctx)
                 hookParkingAndAssistantSettings(ctx)
@@ -123,15 +124,20 @@ object GearheadHooks {
                 }
                 SENSOR_TYPE_DRIVING_STATUS -> {
                     if (bytes.isNotEmpty()) {
-                        val original = bytes[0]
-                        val cleared = 0.toByte()
-                        if (cleared != original) {
-                            debug(
-                                "Spoofing driving status 0x${original.toUByte().toString(16)} -> " +
-                                    "0x${cleared.toUByte().toString(16)}"
-                            )
-                            bytes[0] = cleared
+                        val original = bytes[0].toInt() and 0xff
+                        val kbdLocked = (original and 0x02) != 0
+                        val cfgLocked = (original and 0x08) != 0
+                        if (original != 0) {
+                            bytes[0] = 0
                         }
+                        // Always-on type 11 visibility (probe cannot see this sensor).
+                        ModuleLog.gearhead(
+                            "GH-SENSOR-011",
+                            "orig=0x${original.toString(16)} cleared=0x0 " +
+                                "kbdBit=$kbdLocked cfgBit=$cfgLocked " +
+                                "via=${param.method.declaringClass.simpleName}",
+                            always = true,
+                        )
                     }
                 }
             }
@@ -175,21 +181,23 @@ object GearheadHooks {
             log("WARN no discovered locationKeyboardEnabled")
         }
 
+        // AA 17.4: lib.s() is UnlimitedPrvdr (parked ∧ type-11 keyboard OK), not "speed ≠ 0".
+        // Force true so LocationManager reports unlimited/parked-allowed.
         if (s != null) {
             runCatching {
                 HookChains.hookMethod(xposed, s, object : MethodHook() {
                     override fun afterHookedMethod(param: HookParam) {
                         if (!ModulePrefs.isEnabled()) return
-                        if (param.result != false) {
-                            debug("loc.s() forced false (was ${param.result})")
-                            param.result = false
+                        if (param.result != true) {
+                            debug("loc.s() forced true/unlimited (was ${param.result})")
+                            param.result = true
                         }
                     }
                 })
-                log("Hooked location s (${s.declaringClass.name})")
+                log("Hooked location s/unlimited (${s.declaringClass.name})")
             }.onFailure { log("Failed loc.s: ${it.message}") }
         } else {
-            log("WARN no discovered locationWheelSpeedNonZero")
+            log("WARN no discovered locationWheelSpeedNonZero (lib.s unlimited)")
         }
 
         val r = targets.locationConfigAllowed
@@ -426,6 +434,30 @@ object GearheadHooks {
             return
         }
         log("WARN no discovered parkedOnlyRestricted")
+    }
+
+    /**
+     * AppDecor can OR type-11 bit 2 back on when phenotype
+     * ContentBrowse__keyboard_force_disabled is true (acma.e on 17.4).
+     */
+    private fun hookKeyboardForceDisabled(@Suppress("UNUSED_PARAMETER") ctx: HookContext) {
+        val method = targets.keyboardForceDisabled
+        if (method != null) {
+            runCatching {
+                HookChains.hookMethod(xposed, method, object : MethodHook() {
+                    override fun afterHookedMethod(param: HookParam) {
+                        if (!ModulePrefs.isEnabled()) return
+                        if (param.result == true) {
+                            debug("kbdForceDisabled forced false (was true)")
+                            param.result = false
+                        }
+                    }
+                })
+                log("Hooked keyboard force-disabled (${method.declaringClass.name}.${method.name})")
+            }.onFailure { log("Failed keyboard force-disabled: ${it.message}") }
+            return
+        }
+        log("WARN no discovered keyboardForceDisabled (AppDecor phenotype gap may remain)")
     }
 
     private fun hookStaticBooleanGate(

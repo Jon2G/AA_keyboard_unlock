@@ -24,6 +24,7 @@ object GearheadSignatureDiscovery {
     private const val TAG_LOC_F = "loc_f"
     private const val TAG_LOC_R = "loc_r"
     private const val TAG_PARKED_ONLY_RESTRICTED = "parked_only_restricted"
+    private const val TAG_KBD_FORCE_DISABLED = "kbd_force_disabled"
     private const val TAG_PARK_ENUM = "park_enum"
     private const val TAG_ASSIST_KBD = "assist_kbd_a"
     private const val TAG_CAR_UI_A = "car_ui_a"
@@ -85,6 +86,8 @@ object GearheadSignatureDiscovery {
         val keyboardRestrictionUpdate: Method? = null,
         val carAppHostKeyboardBlocked: Method? = null,
         val parkedOnlyRestricted: Method? = null,
+        /** Phenotype ContentBrowse__keyboard_force_disabled (acma.e on 17.4) — AppDecor re-locks type 11. */
+        val keyboardForceDisabled: Method? = null,
         val searchHintMethod: Method? = null,
         val keyboardCallbackInterface: Class<*>? = null,
         val fromCache: Boolean = false,
@@ -137,6 +140,7 @@ object GearheadSignatureDiscovery {
             keyboardRestrictionUpdate?.let { members += DiscoveryCache.methodRef(it, TAG_KBD_RESTRICT_UPDATE) }
             carAppHostKeyboardBlocked?.let { members += DiscoveryCache.methodRef(it, TAG_CAR_APP_HOST_BLOCKED) }
             parkedOnlyRestricted?.let { members += DiscoveryCache.methodRef(it, TAG_PARKED_ONLY_RESTRICTED) }
+            keyboardForceDisabled?.let { members += DiscoveryCache.methodRef(it, TAG_KBD_FORCE_DISABLED) }
             searchHintMethod?.let { members += DiscoveryCache.methodRef(it, TAG_SEARCH_HINT_D) }
             keyboardCallbackInterface?.let { members += DiscoveryCache.classRef(it, TAG_KBD_CALLBACK) }
             return DiscoveryCache.CachePayload(members)
@@ -279,6 +283,7 @@ object GearheadSignatureDiscovery {
         var carAppConstraints = base.carAppConstraintsClass
         var carAppHostBlocked = base.carAppHostKeyboardBlocked
         var parkedOnlyRestricted = base.parkedOnlyRestricted
+        var keyboardForceDisabled = base.keyboardForceDisabled
         var kbdRestrictUpdate = base.keyboardRestrictionUpdate
         var searchHint = base.searchHintMethod
         var sensorCallbacks = base.sensorCallbacks
@@ -294,6 +299,9 @@ object GearheadSignatureDiscovery {
 
         if (parkedOnlyRestricted == null) {
             parkedOnlyRestricted = resolveParkedOnlyRestricted(ctx.classLoader, apkPath)
+        }
+        if (keyboardForceDisabled == null) {
+            keyboardForceDisabled = resolveKeyboardForceDisabled(ctx.classLoader, apkPath)
         }
         if (sensorCallbacks.size < 3) {
             val extras = resolveExtraSensorCallbacks(ctx.classLoader, apkPath)
@@ -333,6 +341,7 @@ object GearheadSignatureDiscovery {
             carAppConstraints != base.carAppConstraintsClass ||
             carAppHostBlocked != base.carAppHostKeyboardBlocked ||
             parkedOnlyRestricted != base.parkedOnlyRestricted ||
+            keyboardForceDisabled != base.keyboardForceDisabled ||
             kbdRestrictUpdate != base.keyboardRestrictionUpdate ||
             searchHint != base.searchHintMethod ||
             sensorCallbacks != base.sensorCallbacks
@@ -342,7 +351,9 @@ object GearheadSignatureDiscovery {
                 "GH-DRIVE-010",
                 "driving-gate enrich locQ=${locationQ != null} locR=${locationR != null} " +
                     "carAppBlocked=${carAppBlocked != null} carAppHost=${carAppHostBlocked != null} " +
-                    "parkedOnly=${parkedOnlyRestricted != null} kbdUpdate=${kbdRestrictUpdate != null} " +
+                    "parkedOnly=${parkedOnlyRestricted != null} " +
+                    "kbdForceDisabled=${keyboardForceDisabled != null} " +
+                    "kbdUpdate=${kbdRestrictUpdate != null} " +
                     "sensors=${sensorCallbacks.size} parkingEnum=${parkingEnum?.simpleName}",
                 always = true,
             )
@@ -360,6 +371,7 @@ object GearheadSignatureDiscovery {
             carAppConstraintsClass = carAppConstraints,
             carAppHostKeyboardBlocked = carAppHostBlocked,
             parkedOnlyRestricted = parkedOnlyRestricted,
+            keyboardForceDisabled = keyboardForceDisabled,
             keyboardRestrictionUpdate = kbdRestrictUpdate,
             searchHintMethod = searchHint,
         )
@@ -487,6 +499,65 @@ object GearheadSignatureDiscovery {
         return null
     }
 
+    /**
+     * Phenotype flag that makes AppDecor OR type-11 bit 2 back on after sensor spoof
+     * (`ContentBrowse__keyboard_force_disabled` / acma.e on AA 17.4).
+     */
+    private fun resolveKeyboardForceDisabled(
+        classLoader: ClassLoader,
+        apkPath: String?,
+    ): Method? {
+        val candidates = linkedSetOf<String>()
+        apkPath?.let {
+            candidates += findDexClassNamesNearNeedle(
+                it,
+                "ContentBrowse__keyboard_force_disabled",
+                "acma",
+            )
+            candidates += findDexClassNamesNearNeedle(
+                it,
+                "Overriding driving status data!",
+                "acma",
+            )
+        }
+        candidates += listOf("acma")
+        // Prefer short phenotype host (acma) over dump helpers (drz) that share the string.
+        val ordered = candidates.sortedBy { name ->
+            when {
+                name == "acma" -> 0
+                name.length <= 4 -> 1
+                else -> 2
+            }
+        }
+        for (name in ordered) {
+            val clazz = loadObfuscatedClass(classLoader, name) ?: continue
+            val hit = clazz.declaredMethods.firstOrNull { isKeyboardForceDisabledGate(it) }
+                ?: continue
+            // Require a cluster of static boolean 0-arg methods (phenotype host shape).
+            val staticBools = clazz.declaredMethods.count {
+                Modifier.isStatic(it.modifiers) &&
+                    it.parameterCount == 0 &&
+                    it.returnType == Boolean::class.javaPrimitiveType
+            }
+            if (staticBools < 3 && name != "acma") continue
+            ModuleLog.gearhead(
+                "GH-DRIVE-010",
+                "keyboard force-disabled ${clazz.name}.${hit.name}()",
+                always = true,
+            )
+            return hit
+        }
+        return null
+    }
+
+    private fun isKeyboardForceDisabledGate(method: Method): Boolean {
+        if (!Modifier.isStatic(method.modifiers)) return false
+        if (method.parameterCount != 0) return false
+        if (method.returnType != Boolean::class.javaPrimitiveType) return false
+        // 17.4 acma.e() ↔ ContentBrowse__keyboard_force_disabled (see drz dump).
+        return method.name == "e"
+    }
+
     private fun resolveExtraSensorCallbacks(
         classLoader: ClassLoader,
         apkPath: String?,
@@ -496,6 +567,8 @@ object GearheadSignatureDiscovery {
             seeds += findDexClassNamesNearNeedle(it, "GH.PreflightDriveStatus", "mdr")
             seeds += findDexClassNamesNearNeedle(it, "GH.LocationManager", "lic")
             seeds += findDexClassNamesNearNeedle(it, "Unable to setup driveStatusEventListener", "mdr")
+            seeds += findDexClassNamesNearNeedle(it, "Overriding driving status data!", "lhs")
+            seeds += findDexClassNamesNearNeedle(it, "onSensorChanged drivingStatus", "lhs")
         }
         val out = linkedSetOf<Method>()
         for (name in seeds) {
@@ -829,6 +902,7 @@ object GearheadSignatureDiscovery {
             keyboardRestrictionUpdate = method(TAG_KBD_RESTRICT_UPDATE),
             carAppHostKeyboardBlocked = method(TAG_CAR_APP_HOST_BLOCKED),
             parkedOnlyRestricted = method(TAG_PARKED_ONLY_RESTRICTED),
+            keyboardForceDisabled = method(TAG_KBD_FORCE_DISABLED),
             searchHintMethod = method(TAG_SEARCH_HINT_D),
             keyboardCallbackInterface = clazz(TAG_KBD_CALLBACK),
             fromCache = true,
@@ -866,6 +940,7 @@ object GearheadSignatureDiscovery {
         var locationS: Method? = null
         var locationC: Method? = null
         var locationF: Method? = null
+        var locationR: Method? = null
         var assistKbd: Method? = null
         var carUiA: Method? = null
         var carUiB: Method? = null
@@ -1068,11 +1143,17 @@ object GearheadSignatureDiscovery {
                         it.returnType == java.lang.Float::class.java &&
                         (it.name == "f" || it.name == "d")
                 }
+                val r = clazz.declaredMethods.firstOrNull {
+                    it.parameterCount == 0 &&
+                        it.returnType == Boolean::class.javaPrimitiveType &&
+                        it.name == "r"
+                }
                 if (q != null && s != null && c != null) {
                     locationQ = q
                     locationS = s
                     locationC = c
                     locationF = f
+                    locationR = r
                     break
                 }
             }
@@ -1122,6 +1203,7 @@ object GearheadSignatureDiscovery {
             locationWheelSpeedNonZero = locationS,
             locationParkingState = locationC,
             locationSpeed = locationF,
+            locationConfigAllowed = locationR,
             parkingEnumClass = parkingEnum,
             assistantKeyboardEnabled = assistKbd,
             carUiTouchscreen = carUiA,
