@@ -131,13 +131,16 @@ object MapsHooks {
         }
         installedForProcess = true
         xposed = ctx.xposed
+        // Driving-signal ingress (CarSensorEvent type 11) — always with module, independent of
+        // Maps behavioral preference. Behavioral layer remains kur/qha/rek (default ON).
+        installBaselineHooks(ctx)
+        MapsDrivingSignalHooks.install(ctx, xposed)
         if (!ModulePrefs.isMapsBehavioralHooksEnabled()) {
             ModuleLog.maps(
                 "MAPS-PROOF-001",
-                "Maps behavioral hooks DISABLED — gearhead-only proof mode",
+                "Maps behavioral hooks DISABLED — gearhead-only proof mode (signal ingress still on)",
                 always = true,
             )
-            installBaselineHooks(ctx)
             installProbeOnly(ctx)
             return
         }
@@ -151,7 +154,7 @@ object MapsHooks {
         hookProjectedUiLifecycle(ctx)
         ModuleLog.maps(
             "MAPS-INSTALL",
-            "probe-only hooks for ${ctx.processName} (no behavioral patches)",
+            "probe-only hooks for ${ctx.processName} (no behavioral patches; signal ingress active)",
             always = true,
         )
     }

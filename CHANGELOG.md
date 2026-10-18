@@ -4,6 +4,17 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **Maps driving-signal ingress** — `MapsDrivingSignalHooks` clears GMS `CarSensorEvent` type 11 before Maps hint/UiState gates; log `MAPS-SENSOR-011` (independent of Maps behavioral preference)
+- Ingress learns four-bool restriction setters from the first type-11 caller stack (no Maps R8 name tables); caches `maps-sensor-setter` / `maps-sensor-consumer`
+
+### Changed
+
+- Settings copy clarifies Maps behavioral hooks are **on by default**; off is proof-only (signal ingress still runs)
+- Maps ingress activates when the module is enabled (type 11 is car-projection-only); no longer waits on GhostActivity
+- **`DiscoveryCache` schema v28** — preserves Maps `maps-sensor-*` tags across behavioral cache writes
+
 ## [2.3.0] - 2026-10-17
 
 Upstream-first driving signal on Android Auto **18.0** + Maps **26.42**: harden Gearhead type 2/11 spoof and LocationManager gates; keep Maps behavioral hooks until gearhead-only proof PASSes.

@@ -287,12 +287,22 @@ object MapsSignatureDiscovery {
             )
         }
         val payload = targets.toCachePayload()
-        DiscoveryCache.save(hostCtx, DiscoveryCache.Namespace.MAPS, fingerprint, payload)
+        // Preserve Maps driving-signal ingress tags written by MapsDrivingSignalHooks.
+        val prior = DiscoveryCache.load(hostCtx, DiscoveryCache.Namespace.MAPS, fingerprint)
+        val sensorMembers = prior?.members?.filter {
+            it.tag == "maps-sensor-consumer" || it.tag == "maps-sensor-setter"
+        }.orEmpty()
+        val merged = if (sensorMembers.isEmpty()) {
+            payload
+        } else {
+            DiscoveryCache.CachePayload(payload.members + sensorMembers)
+        }
+        DiscoveryCache.save(hostCtx, DiscoveryCache.Namespace.MAPS, fingerprint, merged)
         DiscoveryCache.logWrite(
             ModuleLog.Process.MAPS,
             DiscoveryCache.Namespace.MAPS,
             fingerprint,
-            payload.members.size,
+            merged.members.size,
         )
         pendingPersist = false
     }

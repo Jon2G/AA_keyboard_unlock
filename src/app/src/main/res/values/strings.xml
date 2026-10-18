@@ -5,7 +5,7 @@
     <string name="enable_title">Unlock keyboard while active</string>
     <string name="enable_summary">Spoofs stopped/parked vehicle state in Android Auto</string>
     <string name="maps_behavioral_title">Maps behavioral hooks</string>
-    <string name="maps_behavioral_summary">Turn off to test gearhead-only unlock (logs MAPS-PROOF-* without patching Maps dex)</string>
+    <string name="maps_behavioral_summary">On by default. Patches Maps search UiState / keyboard open path. Turn off only for gearhead-only proof (MAPS-PROOF-* logs; driving-signal ingress still runs).</string>
     <string name="debug_build_on">Verbose logging: ON (logging build — MAPS-DRIVE traces enabled)</string>
     <string name="debug_build_off">Verbose logging: OFF (release build — install the -log APK for traces)</string>
     <string name="scope_hint">Enable this module for Android Auto and Google Maps (all processes, including :car) in LSPosed Manager.</string>
