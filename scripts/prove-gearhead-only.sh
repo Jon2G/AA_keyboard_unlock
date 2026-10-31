@@ -83,9 +83,11 @@ else
 fi
 
 echo "[5/6] Capturing ${DURATION}s — during window:"
+echo "  • Focus the Desktop Head Unit window"
 echo "  • Open Maps on DHU"
-echo "  • Tap search once"
-echo "  • Optional: Shift+U in DHU (type-11 restriction)"
+echo "  • Press Ctrl+U on DHU (keyboard unlock probe — QWERTY must open here)"
+echo "  • Tap search once on DHU Maps if keyboard did not open from Ctrl+U alone"
+echo "  • Optional: Shift+U in DHU (type-11 restriction toggle; not the QWERTY probe)"
 echo "  • Optional: open GameSnacks to confirm global unlock"
 echo ""
 

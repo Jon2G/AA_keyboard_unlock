@@ -39,6 +39,10 @@ object ModulePrefs {
             lastPrefSource = "provider"
             return it
         }
+        readViaLabMirror(KEY_ENABLED)?.let {
+            lastPrefSource = "labmirror"
+            return it
+        }
         lastPrefSource = "default"
         return DEFAULT_ENABLED
     }
@@ -56,8 +60,26 @@ object ModulePrefs {
             lastPrefSource = "provider"
             return it
         }
+        // Rooted-lab mirror (set-module-prefs.sh syncs here) — survives SELinux on app prefs.
+        readViaLabMirror(KEY_MAPS_BEHAVIORAL_HOOKS)?.let {
+            lastPrefSource = "labmirror"
+            return it
+        }
         lastPrefSource = "default"
         return DEFAULT_MAPS_BEHAVIORAL_HOOKS
+    }
+
+    /** World-readable prefs mirror for adb/lab when XSP/provider fail under SELinux. */
+    private const val LAB_MIRROR_PATH =
+        "/data/local/tmp/com.jon2g.aa_keyboard_unlock_prefs.xml"
+
+    private fun readViaLabMirror(key: String): Boolean? {
+        return runCatching {
+            val text = File(LAB_MIRROR_PATH).takeIf { it.canRead() }?.readText() ?: return null
+            val regex = Regex("""<boolean name="$key" value="(true|false)"\s*/>""")
+            val match = regex.find(text) ?: return null
+            match.groupValues[1] == "true"
+        }.getOrNull()
     }
 
     private fun readViaXSharedPreferences(key: String, default: Boolean): Boolean? {
@@ -65,9 +87,10 @@ object ModulePrefs {
             val clazz = Class.forName("de.robv.android.xposed.XSharedPreferences")
             val pref = clazz.getConstructor(String::class.java, String::class.java)
                 .newInstance(MODULE_PACKAGE, PREFS_NAME)
+            runCatching { clazz.getMethod("makeWorldReadable").invoke(pref) }
             clazz.getMethod("reload").invoke(pref)
-            val file = clazz.getMethod("getFile").invoke(pref) as File
-            if (!file.canRead()) return null
+            // Do not require File.canRead() — SELinux may deny the check while getBoolean works
+            // under LSPosed xposedsharedprefs, and early hooks may race the file.
             clazz.getMethod("getBoolean", String::class.java, Boolean::class.javaPrimitiveType)
                 .invoke(pref, key, default) as Boolean
         }.getOrNull()
@@ -97,7 +120,12 @@ object ModulePrefs {
         return runCatching {
             val activityThread = Class.forName("android.app.ActivityThread")
             val currentApplication = activityThread.getMethod("currentApplication")
-            currentApplication.invoke(null) as? Context
+            (currentApplication.invoke(null) as? Context)?.let { return it }
+            // Early zygote/hook install: Application may be null — fall back to system context.
+            val thread = activityThread.getMethod("currentActivityThread").invoke(null) ?: return null
+            val sysCtx = activityThread.getMethod("getSystemContext").invoke(thread) as? Context
+                ?: return null
+            sysCtx.createPackageContext(MODULE_PACKAGE, Context.CONTEXT_INCLUDE_CODE)
         }.getOrNull()
     }
 

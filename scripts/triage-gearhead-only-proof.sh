@@ -14,25 +14,42 @@ echo "File: $LOG"
 echo "Lines: $(wc -l <"$LOG" | tr -d ' ')"
 echo ""
 
+# grep -c prints 0 and exits 1 on no match — do not append another 0 via || echo.
 count() {
-  grep -c "$1" "$LOG" 2>/dev/null || echo 0
+  grep -cE "$1" "$LOG" 2>/dev/null || true
 }
 
 proof_mode=$(count 'MAPS-PROOF-001.*behavioral hooks DISABLED')
 probe_install=$(count 'MAPS-PROOF-001.*downstream probe installed')
 gh_install=$(count 'GH-INSTALL')
-maps_behavioral_install=$(grep -c 'MAPS-INSTALL.*hooks installed' "$LOG" 2>/dev/null || echo 0)
+maps_behavioral_install=$(count 'MAPS-INSTALL.*hooks installed')
 probe_only=$(count 'probe-only hooks')
-kur_driving_true=$(grep -c 'MAPS-PROOF-002.*driving=true' "$LOG" 2>/dev/null || echo 0)
-kur_driving_false=$(grep -c 'MAPS-PROOF-002.*driving=false' "$LOG" 2>/dev/null || echo 0)
-kbd_restrict_true=$(grep -c 'MAPS-PROOF-002.*isKeyboardRestricted=true' "$LOG" 2>/dev/null || echo 0)
-kbd_restrict_false=$(grep -c 'MAPS-PROOF-002.*isKeyboardRestricted=false' "$LOG" 2>/dev/null || echo 0)
-trt_restrict_true=$(grep -c 'MAPS-PROOF-002.*keyboardRestricted=true' "$LOG" 2>/dev/null || echo 0)
-voice_hint=$(grep -c 'MAPS-PROOF-003.*voiceOnly=true' "$LOG" 2>/dev/null || echo 0)
-maps_forced=$(grep -c 'forced driving=false\|forced isKeyboardRestricted=false\|MAPS-DRIVE-006' "$LOG" 2>/dev/null || echo 0)
-gh_loc=$(grep -c 'loc\.q() forced true\|loc\.r() forced true\|Spoofing driving status' "$LOG" 2>/dev/null || echo 0)
-rek_path=$(grep -c 'MAPS-PROOF-004.*rek bind\|MAPS-PROOF-004.*search tap' "$LOG" 2>/dev/null || echo 0)
-gh_kbd=$(grep -c 'GH-KBD-002\|GH-MAPS-003\|stock projected keyboard' "$LOG" 2>/dev/null || echo 0)
+kur_driving_true=$(count 'MAPS-PROOF-002.*driving=true')
+kur_driving_false=$(count 'MAPS-PROOF-002.*driving=false')
+kbd_restrict_true=$(count 'MAPS-PROOF-002.*isKeyboardRestricted=true')
+kbd_restrict_false=$(count 'MAPS-PROOF-002.*isKeyboardRestricted=false')
+trt_restrict_true=$(count 'MAPS-PROOF-002.*keyboardRestricted=true')
+voice_hint=$(count 'MAPS-PROOF-003.*voiceOnly=true')
+maps_forced=$(count 'forced driving=false|forced isKeyboardRestricted=false|MAPS-DRIVE-006')
+gh_loc=$(count 'loc\.q\(\) forced true|loc\.r\(\) forced true|Spoofing driving status')
+rek_path=$(count 'MAPS-PROOF-004.*rek bind|MAPS-PROOF-004.*search tap')
+gh_kbd=$(count 'GH-KBD-002|GH-MAPS-003|stock projected keyboard')
+# Normalize empty → 0
+proof_mode=${proof_mode:-0}
+probe_install=${probe_install:-0}
+gh_install=${gh_install:-0}
+maps_behavioral_install=${maps_behavioral_install:-0}
+probe_only=${probe_only:-0}
+kur_driving_true=${kur_driving_true:-0}
+kur_driving_false=${kur_driving_false:-0}
+kbd_restrict_true=${kbd_restrict_true:-0}
+kbd_restrict_false=${kbd_restrict_false:-0}
+trt_restrict_true=${trt_restrict_true:-0}
+voice_hint=${voice_hint:-0}
+maps_forced=${maps_forced:-0}
+gh_loc=${gh_loc:-0}
+rek_path=${rek_path:-0}
+gh_kbd=${gh_kbd:-0}
 
 section() { echo ""; echo "--- $1 ---"; }
 

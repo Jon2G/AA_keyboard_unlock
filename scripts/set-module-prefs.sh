@@ -55,3 +55,12 @@ BOOL=0
 adb shell content update --uri "$URI" --bind value:i:"$BOOL"
 echo "Set $KEY=$BOOL"
 adb shell content query --uri "$URI" --projection value
+
+# Mirror prefs for hooked processes when SELinux blocks XSharedPreferences / app data.
+# ModulePrefs.readViaLabMirror reads this path.
+LAB_MIRROR="/data/local/tmp/com.jon2g.aa_keyboard_unlock_prefs.xml"
+if adb shell su -c "test -f /data/data/com.jon2g.aa_keyboard_unlock/shared_prefs/com.jon2g.aa_keyboard_unlock_prefs.xml" >/dev/null 2>&1; then
+  adb shell su -c "cp /data/data/com.jon2g.aa_keyboard_unlock/shared_prefs/com.jon2g.aa_keyboard_unlock_prefs.xml $LAB_MIRROR && chmod 644 $LAB_MIRROR" >/dev/null 2>&1 \
+    && echo "Lab prefs mirror: $LAB_MIRROR" \
+    || echo "WARN: could not sync lab prefs mirror" >&2
+fi
