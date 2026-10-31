@@ -399,11 +399,14 @@ object GearheadSignatureDiscovery {
     ): LocationManagerBundle? {
         val candidates = linkedSetOf<String>()
         apkPath?.let {
+            // Preferred seed "lib" is 17.4-era; 18.1+ still has GH.LocationManager near lzl.
             candidates += findDexClassNamesNearNeedle(it, "GH.LocationManager", "lib")
+            candidates += findDexClassNamesNearNeedle(it, "GH.UnlimitedPrvdr", null)
             candidates += findDexClassNamesNearNeedle(it, "Keyboard/config enabled changed", "lib")
             candidates += findDexClassNamesNearNeedle(it, "CAR_PARKED", "lhi")
+            candidates += findDexClassNamesNearNeedle(it, "GH_CAR_PARKED", null)
         }
-        candidates += listOf("lib", "lhu", "lhe")
+        candidates += listOf("lib", "lhu", "lhe", "lzl")
         if (parkingEnumHint != null) {
             candidates += parkingEnumHint.simpleName
         }
@@ -455,12 +458,12 @@ object GearheadSignatureDiscovery {
                 it.parameterCount == 0 &&
                 it.returnType == Boolean::class.javaPrimitiveType
         } ?: return null
-        val c = clazz.declaredMethods.firstOrNull {
-            it.name == "c" &&
-                it.parameterCount == 0 &&
-                it.returnType.isEnum
+        // Parking getter was `c()` on 17.4; AA 18.1 uses another 0-arg enum return (e.g. e()->lys).
+        val parkingGetter = clazz.declaredMethods.firstOrNull {
+            it.parameterCount == 0 &&
+                it.returnType.isEnum &&
+                isParkingEnum(it.returnType)
         } ?: return null
-        if (!isParkingEnum(c.returnType) && c.returnType.simpleName !in KNOWN_PARKING_ENUMS) return null
         val r = clazz.declaredMethods.firstOrNull {
             it.name == "r" &&
                 it.parameterCount == 0 &&
@@ -471,7 +474,7 @@ object GearheadSignatureDiscovery {
                 it.returnType == java.lang.Float::class.java &&
                 (it.name == "f" || it.name == "d")
         }
-        return LocationManagerBundle(q, s, c, r, speed, c.returnType)
+        return LocationManagerBundle(q, s, parkingGetter, r, speed, parkingGetter.returnType)
     }
 
     private fun resolveParkedOnlyRestricted(
@@ -481,12 +484,29 @@ object GearheadSignatureDiscovery {
         val candidates = linkedSetOf<String>()
         apkPath?.let {
             candidates += findDexClassNamesNearNeedle(it, "CarApp.H.Constraints", "jve")
+            candidates += findDexClassNamesNearNeedle(
+                it,
+                "ParkedOnlyOnClickListener onClick, restricted=%b",
+                "jve",
+            )
             candidates += findDexClassNamesNearNeedle(it, "ParkedOnlyOnClickListener onClick", "jve")
+            candidates += findDexClassNamesNearNeedle(it, "isParkedOnly=", null)
         }
         candidates += listOf("jve")
         for (name in candidates) {
             val clazz = loadObfuscatedClass(classLoader, name) ?: continue
             val hit = clazz.declaredMethods.firstOrNull { isParkedOnlyRestrictedGate(it) }
+                ?: clazz.declaredMethods.firstOrNull {
+                    // AA 18+: method name may not stay `b`; keep ComponentName + static ()Z shape.
+                    Modifier.isStatic(it.modifiers) &&
+                        it.parameterCount == 0 &&
+                        it.returnType == Boolean::class.javaPrimitiveType &&
+                        !clazz.name.contains('$') &&
+                        clazz.declaredFields.any { f ->
+                            f.type.name == "android.content.ComponentName" &&
+                                !Modifier.isStatic(f.modifiers)
+                        }
+                }
             if (hit != null) {
                 ModuleLog.gearhead(
                     "GH-DRIVE-010",
@@ -521,7 +541,7 @@ object GearheadSignatureDiscovery {
             )
         }
         candidates += listOf("acma")
-        // Prefer short phenotype host (acma) over dump helpers (drz) that share the string.
+        // Prefer short phenotype host (acma / addb-shaped) over dump helpers that share the string.
         val ordered = candidates.sortedBy { name ->
             when {
                 name == "acma" -> 0
@@ -531,15 +551,17 @@ object GearheadSignatureDiscovery {
         }
         for (name in ordered) {
             val clazz = loadObfuscatedClass(classLoader, name) ?: continue
-            val hit = clazz.declaredMethods.firstOrNull { isKeyboardForceDisabledGate(it) }
-                ?: continue
             // Require a cluster of static boolean 0-arg methods (phenotype host shape).
-            val staticBools = clazz.declaredMethods.count {
+            val staticBools = clazz.declaredMethods.filter {
                 Modifier.isStatic(it.modifiers) &&
                     it.parameterCount == 0 &&
                     it.returnType == Boolean::class.javaPrimitiveType
             }
-            if (staticBools < 3 && name != "acma") continue
+            if (staticBools.size < 3 && name != "acma") continue
+            // Prefer historical `e()`; otherwise first single-letter static bool (R8 may rename).
+            val hit = staticBools.firstOrNull { it.name == "e" }
+                ?: staticBools.firstOrNull { it.name.length == 1 }
+                ?: continue
             ModuleLog.gearhead(
                 "GH-DRIVE-010",
                 "keyboard force-disabled ${clazz.name}.${hit.name}()",
@@ -548,14 +570,6 @@ object GearheadSignatureDiscovery {
             return hit
         }
         return null
-    }
-
-    private fun isKeyboardForceDisabledGate(method: Method): Boolean {
-        if (!Modifier.isStatic(method.modifiers)) return false
-        if (method.parameterCount != 0) return false
-        if (method.returnType != Boolean::class.javaPrimitiveType) return false
-        // 17.4 acma.e() ↔ ContentBrowse__keyboard_force_disabled (see drz dump).
-        return method.name == "e"
     }
 
     private fun resolveExtraSensorCallbacks(
@@ -654,12 +668,10 @@ object GearheadSignatureDiscovery {
         needle: String,
         preferredSimpleName: String? = null,
     ): List<String> {
-        val names = linkedSetOf<String>()
-        if (!preferredSimpleName.isNullOrEmpty()) {
-            names.add(preferredSimpleName)
-        }
+        // Always harvest short class descriptors near the string. Preferring an old R8 seed
+        // (e.g. "lib") must NOT hide neighbors (AA 18.1 LocationManager is lzl, not lib).
+        val nearby = linkedSetOf<String>()
         val classRegex = Regex("""L(?:defpackage/)?([a-z]{2,5});""")
-        val preferredDex = preferredSimpleName?.let { "L$it;" }
         runCatching {
             java.util.zip.ZipFile(File(apkPath)).use { zip ->
                 val dexNames = zip.entries().asSequence()
@@ -674,10 +686,8 @@ object GearheadSignatureDiscovery {
                         val start = (idx - 4096).coerceAtLeast(0)
                         val end = (idx + needle.length + 4096).coerceAtMost(text.length)
                         val slice = text.substring(start, end)
-                        if (preferredDex == null || slice.contains(preferredDex)) {
-                            for (match in classRegex.findAll(slice)) {
-                                names.add(match.groupValues[1])
-                            }
+                        for (match in classRegex.findAll(slice)) {
+                            nearby.add(match.groupValues[1])
                         }
                         idx = text.indexOf(needle, idx + needle.length)
                     }
@@ -686,7 +696,12 @@ object GearheadSignatureDiscovery {
         }.onFailure {
             ModuleLog.gearhead("GH-DRIVE-010", "dex anchor scan failed: ${it.message}", always = true)
         }
-        return names.toList()
+        val ordered = linkedSetOf<String>()
+        if (!preferredSimpleName.isNullOrEmpty()) {
+            ordered.add(preferredSimpleName)
+        }
+        ordered.addAll(nearby)
+        return ordered.toList()
     }
 
     /**
@@ -1345,12 +1360,25 @@ object GearheadSignatureDiscovery {
         if (clazz.simpleName in KNOWN_PARKING_ENUMS) return true
         // Avoid enumConstants — it runs enum static init and can poison classes like kwv
         // (PhenotypeContext not ready during early LSPosed hook install).
+        val named = runCatching {
+            clazz.declaredFields.any {
+                it.name == "CAR_PARKED" || it.name == "GH_CAR_PARKED" || it.name == "EVENT_CAR_PARKED"
+            }
+        }.getOrDefault(false)
+        if (named) return true
+        // AA 18+: parking enum constants are R8-renamed (a/b/c). Accept small self-typed
+        // static enum fields when discovered from a LocationManager-shaped host.
         return runCatching {
-            clazz.declaredFields.any { it.name == "CAR_PARKED" }
+            val constants = clazz.declaredFields.count {
+                Modifier.isStatic(it.modifiers) &&
+                    it.type == clazz &&
+                    !it.name.startsWith("$")
+            }
+            constants in 2..8
         }.getOrDefault(false)
     }
 
-    private val KNOWN_PARKING_ENUMS = setOf("lhi", "lhb", "lht")
+    private val KNOWN_PARKING_ENUMS = setOf("lhi", "lhb", "lht", "lys")
 
     private fun isParkedOnlyRestrictedGate(method: Method): Boolean {
         if (!Modifier.isStatic(method.modifiers)) return false

@@ -8,12 +8,18 @@ All notable changes to this project are documented here.
 
 - **Maps driving-signal ingress** — `MapsDrivingSignalHooks` clears GMS `CarSensorEvent` type 11 before Maps hint/UiState gates; log `MAPS-SENSOR-011` (independent of Maps behavioral preference)
 - Ingress learns four-bool restriction setters from the first type-11 caller stack (no Maps R8 name tables); caches `maps-sensor-setter` / `maps-sensor-consumer`
+- **Gearhead stable FQCN signal hooks** — `GearheadDrivingSignalHooks` hooks `CarSensorEvent` validate in projection (complements shape-discovered callbacks); always-on `GH-SENSOR-002` speed spoof logs
 
 ### Changed
 
 - Settings copy clarifies Maps behavioral hooks are **on by default**; off is proof-only (signal ingress still runs)
 - Maps ingress activates when the module is enabled (type 11 is car-projection-only); no longer waits on GhostActivity
 - **`DiscoveryCache` schema v28** — preserves Maps `maps-sensor-*` tags across behavioral cache writes
+- **`DiscoveryCache` schema v29** — Gearhead near-needle no longer drops non-seed R8 neighbors (restores LocationManager / phenotype on AA 18.1+ for Car Apps e.g. GameSnacks)
+
+### Fixed
+
+- AA 18.1 Gearhead LocationManager / `ContentBrowse__keyboard_force_disabled` discovery when R8 renamed `lib`/`acma` seeds (GameSnacks could stay locked while Maps worked)
 
 ## [2.3.0] - 2026-10-17
 

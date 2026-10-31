@@ -84,6 +84,8 @@ object GearheadHooks {
             }
             profiler.cacheResult = if (targets.fromCache) "HIT" else "MISS"
             profiler.phase("hooks_install") {
+                // Stable FQCN path first (survives R8 renames of qqe/lhs-shaped callbacks).
+                GearheadDrivingSignalHooks.install(ctx, xposed)
                 hookSensorCallbacks(ctx)
                 hookKeyboardForceDisabled(ctx)
                 hookLocationManager(ctx)
@@ -118,8 +120,13 @@ object GearheadHooks {
             when (sensorType) {
                 SENSOR_TYPE_CAR_SPEED -> {
                     if (floats.isNotEmpty() && floats[0] != 0f) {
-                        debug("Spoofing car speed ${floats[0]} -> 0")
+                        val orig = floats[0]
                         floats[0] = 0f
+                        ModuleLog.gearhead(
+                            "GH-SENSOR-002",
+                            "speed $orig -> 0 via=${param.method.declaringClass.simpleName}",
+                            always = true,
+                        )
                     }
                 }
                 SENSOR_TYPE_DRIVING_STATUS -> {
