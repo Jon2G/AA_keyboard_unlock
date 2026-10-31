@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-10-31
+
+Upstream driving-signal harden for Android Auto **18.1** + Maps **26.44**: Maps `CarSensorEvent` ingress, Gearhead stable FQCN signal hooks, and LocationManager/phenotype discovery that survives R8 renames (GameSnacks / Car Apps).
+
 ### Added
 
 - **Maps driving-signal ingress** — `MapsDrivingSignalHooks` clears GMS `CarSensorEvent` type 11 before Maps hint/UiState gates; log `MAPS-SENSOR-011` (independent of Maps behavioral preference)
