@@ -4,6 +4,16 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **YouTube / video parked-only unlock** — force remaining LocationManager 0-arg bools (video bit), `GH.FusedParkingLD` LiveData → true, and no-op `GH.ParkedAppMgr` stop observer so parked-only native video apps can stay open while “moving”
+
+### Fixed
+
+- **App launcher Customize while driving** — LocationManager parking discovery no longer requires R8 method letters `q`/`s` (AA 18.3 renamed bools; missing boolean `q` dropped the whole bundle including parking). Customize/`GH.PhoneActivityLaunchr` aborts on `CAR_MOVING`; parking spoof restores launch.
+- **`DiscoveryCache` schema v33** — video/fused/ParkedAppMgr discovery; FusedParkingLD must expose `e()`/`getValue` (not `clone`); parking must resolve `CAR_PARKED`; wider Constraints / fused needles + shape walk
+- **CarApp.H.Constraints / parkedOnlyRestricted** — rediscover on AA 18.3 without seed `jve` (4KB window found no class descriptors)
+
 ## [2.4.0] - 2026-10-31
 
 Upstream driving-signal harden for Android Auto **18.1** + Maps **26.44**: Maps `CarSensorEvent` ingress, Gearhead stable FQCN signal hooks, and LocationManager/phenotype discovery that survives R8 renames (GameSnacks / Car Apps).

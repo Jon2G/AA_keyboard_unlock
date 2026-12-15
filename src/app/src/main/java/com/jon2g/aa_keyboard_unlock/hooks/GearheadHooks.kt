@@ -17,6 +17,7 @@ import com.jon2g.aa_keyboard_unlock.xposed.HookChains
 import com.jon2g.aa_keyboard_unlock.xposed.HookContext
 import com.jon2g.aa_keyboard_unlock.xposed.HookParam
 import com.jon2g.aa_keyboard_unlock.xposed.MethodHook
+import com.jon2g.aa_keyboard_unlock.xposed.MethodReplacement
 import com.jon2g.aa_keyboard_unlock.xposed.Reflect
 import io.github.libxposed.api.XposedInterface
 import java.lang.ref.WeakReference
@@ -89,6 +90,9 @@ object GearheadHooks {
                 hookSensorCallbacks(ctx)
                 hookKeyboardForceDisabled(ctx)
                 hookLocationManager(ctx)
+                hookLocationExtraBools(ctx)
+                hookFusedParkingLiveData(ctx)
+                hookParkedAppStop(ctx)
                 hookInputMethodFragment(ctx)
                 hookParkingAndAssistantSettings(ctx)
                 hookCarUiConstraints(ctx)
@@ -242,6 +246,118 @@ object GearheadHooks {
         }
     }
 
+    /** Force remaining LM bools true (covers video-allowed / type-11 bit 0 on AA 18.3). */
+    private fun hookLocationExtraBools(@Suppress("UNUSED_PARAMETER") ctx: HookContext) {
+        val extras = targets.locationExtraBools
+        if (extras.isEmpty()) {
+            log("WARN no discovered locationExtraBools (video)")
+            return
+        }
+        for (method in extras) {
+            runCatching {
+                HookChains.hookMethod(xposed, method, object : MethodHook() {
+                    override fun afterHookedMethod(param: HookParam) {
+                        if (!ModulePrefs.isEnabled()) return
+                        if (param.result != true) {
+                            debug(
+                                "loc.extra ${method.declaringClass.simpleName}." +
+                                    "${method.name}() forced true (was ${param.result})",
+                            )
+                            param.result = true
+                        }
+                    }
+                })
+                log(
+                    "Hooked location extra bool ${method.name}() " +
+                        "(${method.declaringClass.name})",
+                )
+            }.onFailure {
+                log("Failed loc.extra ${method.name}: ${it.message}")
+            }
+        }
+    }
+
+    /**
+     * GH.FusedParkingLD LiveData getValue — force Boolean.TRUE so YouTube's
+     * fused∧video AND succeeds without pinning gear ordinals.
+     */
+    private fun hookFusedParkingLiveData(@Suppress("UNUSED_PARAMETER") ctx: HookContext) {
+        val fusedClass = targets.fusedParkingLiveDataClass
+        if (fusedClass == null) {
+            log("WARN no discovered fusedParkingLiveDataClass")
+            return
+        }
+        // Prefer LiveData getValue shape (fef.e); never Object.clone()/getClass().
+        val getValueCandidates = generateSequence(fusedClass as Class<*>?) { it.superclass }
+            .flatMap { it.declaredMethods.asSequence() }
+            .filter {
+                it.parameterCount == 0 &&
+                    !Modifier.isStatic(it.modifiers) &&
+                    !Modifier.isAbstract(it.modifiers) &&
+                    it.returnType == Any::class.java &&
+                    it.name != "clone" &&
+                    it.name != "getClass"
+            }
+            .toList()
+        val getValue = getValueCandidates.firstOrNull { it.name == "e" }
+            ?: getValueCandidates.firstOrNull { it.name == "getValue" }
+            ?: getValueCandidates.firstOrNull()
+        if (getValue == null) {
+            log("WARN fusedParkingLD ${fusedClass.name} has no Object getValue/e()")
+            return
+        }
+        runCatching {
+            getValue.isAccessible = true
+            HookChains.hookMethod(xposed, getValue, object : MethodHook() {
+                override fun afterHookedMethod(param: HookParam) {
+                    if (!ModulePrefs.isEnabled()) return
+                    val self = param.thisObject ?: return
+                    if (!fusedClass.isInstance(self)) return
+                    if (param.result != true) {
+                        debug(
+                            "fusedParking ${fusedClass.simpleName}.${getValue.name}() " +
+                                "forced true (was ${param.result})",
+                        )
+                        param.result = java.lang.Boolean.TRUE
+                    }
+                }
+            })
+            log(
+                "Hooked fused parking LiveData ${fusedClass.name}.${getValue.name}()",
+            )
+        }.onFailure { log("Failed fusedParkingLD: ${it.message}") }
+    }
+
+    /** No-op ParkedAppMgr stop observer so isParkedOnly native apps stay open. */
+    private fun hookParkedAppStop(@Suppress("UNUSED_PARAMETER") ctx: HookContext) {
+        val method = targets.parkedAppStopMethod
+        if (method == null) {
+            log("WARN no discovered parkedAppStopMethod")
+            return
+        }
+        runCatching {
+            HookChains.hookMethod(
+                xposed,
+                method,
+                object : MethodReplacement() {
+                    override fun replaceHookedMethod(param: HookParam): Any? {
+                        if (!ModulePrefs.isEnabled()) {
+                            return HookChains.invokeOriginal(xposed, param)
+                        }
+                        debug(
+                            "parkedAppStop ${method.declaringClass.simpleName}." +
+                                "${method.name}() skipped",
+                        )
+                        return null
+                    }
+                },
+            )
+            log(
+                "Hooked ParkedAppMgr stop ${method.declaringClass.name}.${method.name}()",
+            )
+        }.onFailure { log("Failed parkedAppStop: ${it.message}") }
+    }
+
     private fun hookParkingAndAssistantSettings(ctx: HookContext) {
         val carParked = targets.carParkedValue()
         val parking = targets.locationParkingState
@@ -251,15 +367,23 @@ object GearheadHooks {
                     override fun afterHookedMethod(param: HookParam) {
                         if (!ModulePrefs.isEnabled()) return
                         if (param.result != carParked) {
-                            debug("loc.c() forced CAR_PARKED (was ${param.result})")
+                            debug(
+                                "loc.parking ${parking.name}() forced CAR_PARKED (was ${param.result})",
+                            )
                             param.result = carParked
                         }
                     }
                 })
-                log("Hooked location parking c (${parking.declaringClass.name})")
-            }.onFailure { log("Failed loc.c: ${it.message}") }
+                log(
+                    "Hooked location parking ${parking.name}() " +
+                        "(${parking.declaringClass.name})",
+                )
+            }.onFailure { log("Failed loc.parking: ${it.message}") }
         } else {
-            log("WARN no discovered locationParkingState / parking enum")
+            log(
+                "WARN no discovered locationParkingState / CAR_PARKED " +
+                    "(parking=${parking != null} carParked=${carParked != null})",
+            )
         }
 
         targets.assistantKeyboardEnabled?.let { method ->

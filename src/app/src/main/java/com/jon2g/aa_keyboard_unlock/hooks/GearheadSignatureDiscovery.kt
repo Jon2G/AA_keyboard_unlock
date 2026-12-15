@@ -23,7 +23,13 @@ object GearheadSignatureDiscovery {
     private const val TAG_LOC_C = "loc_c"
     private const val TAG_LOC_F = "loc_f"
     private const val TAG_LOC_R = "loc_r"
+    /** Remaining LocationManager 0-arg bools (e.g. video `v` on AA 18.3). */
+    private const val TAG_LOC_EXTRA_BOOL = "loc_extra_bool"
+    private const val TAG_FUSED_PARKING_LD = "fused_parking_ld"
+    private const val TAG_PARKED_APP_STOP = "parked_app_stop"
     private const val TAG_PARKED_ONLY_RESTRICTED = "parked_only_restricted"
+    /** Dex window for log tags that sit far from L…; descriptors (video / fused / ParkedAppMgr). */
+    private const val WIDE_NEEDLE_WINDOW = 65536
     private const val TAG_KBD_FORCE_DISABLED = "kbd_force_disabled"
     private const val TAG_PARK_ENUM = "park_enum"
     private const val TAG_ASSIST_KBD = "assist_kbd_a"
@@ -60,7 +66,13 @@ object GearheadSignatureDiscovery {
         val locationParkingState: Method? = null,
         val locationSpeed: Method? = null,
         val locationConfigAllowed: Method? = null,
+        /** Extra LM 0-arg bools not assigned to q/s/r (covers video-allowed on AA 18.3). */
+        val locationExtraBools: List<Method> = emptyList(),
         val parkingEnumClass: Class<*>? = null,
+        /** GH.FusedParkingLD LiveData host — force getValue()/e() → true. */
+        val fusedParkingLiveDataClass: Class<*>? = null,
+        /** ParkedAppMgr stop observer (void(Object)) — replaced with no-op when enabled. */
+        val parkedAppStopMethod: Method? = null,
         val assistantKeyboardEnabled: Method? = null,
         val carUiTouchscreen: Method? = null,
         val carUiTouchpad: Method? = null,
@@ -92,19 +104,7 @@ object GearheadSignatureDiscovery {
         val keyboardCallbackInterface: Class<*>? = null,
         val fromCache: Boolean = false,
     ) {
-        fun carParkedValue(): Any? {
-            val enumClass = parkingEnumClass ?: return null
-            @Suppress("UNCHECKED_CAST")
-            return runCatching {
-                java.lang.Enum.valueOf(enumClass as Class<out Enum<*>>, "CAR_PARKED")
-            }.getOrNull() ?: runCatching {
-                val field = enumClass.declaredFields.firstOrNull { field ->
-                    field.name == "CAR_PARKED" && java.lang.reflect.Modifier.isStatic(field.modifiers)
-                } ?: return@runCatching null
-                field.isAccessible = true
-                field.get(null)
-            }.getOrNull()
-        }
+        fun carParkedValue(): Any? = parkingEnumClass?.let { resolveCarParkedConstant(it) }
 
         fun toCachePayload(): DiscoveryCache.CachePayload {
             val members = mutableListOf<DiscoveryCache.MemberRef>()
@@ -114,7 +114,10 @@ object GearheadSignatureDiscovery {
             locationParkingState?.let { members += DiscoveryCache.methodRef(it, TAG_LOC_C) }
             locationSpeed?.let { members += DiscoveryCache.methodRef(it, TAG_LOC_F) }
             locationConfigAllowed?.let { members += DiscoveryCache.methodRef(it, TAG_LOC_R) }
+            locationExtraBools.forEach { members += DiscoveryCache.methodRef(it, TAG_LOC_EXTRA_BOOL) }
             parkingEnumClass?.let { members += DiscoveryCache.classRef(it, TAG_PARK_ENUM) }
+            fusedParkingLiveDataClass?.let { members += DiscoveryCache.classRef(it, TAG_FUSED_PARKING_LD) }
+            parkedAppStopMethod?.let { members += DiscoveryCache.methodRef(it, TAG_PARKED_APP_STOP) }
             assistantKeyboardEnabled?.let { members += DiscoveryCache.methodRef(it, TAG_ASSIST_KBD) }
             carUiTouchscreen?.let { members += DiscoveryCache.methodRef(it, TAG_CAR_UI_A) }
             carUiTouchpad?.let { members += DiscoveryCache.methodRef(it, TAG_CAR_UI_B) }
@@ -279,6 +282,9 @@ object GearheadSignatureDiscovery {
         var locationC = base.locationParkingState
         var locationF = base.locationSpeed
         var locationR = base.locationConfigAllowed
+        var locationExtraBools = base.locationExtraBools
+        var fusedParkingLd = base.fusedParkingLiveDataClass
+        var parkedAppStop = base.parkedAppStopMethod
         var carAppBlocked = base.carAppKeyboardBlocked
         var carAppConstraints = base.carAppConstraintsClass
         var carAppHostBlocked = base.carAppHostKeyboardBlocked
@@ -291,10 +297,44 @@ object GearheadSignatureDiscovery {
         resolveLocationManagerBundle(ctx.classLoader, apkPath, parkingEnum)?.let { bundle ->
             if (locationQ == null) locationQ = bundle.q
             if (locationS == null) locationS = bundle.s
-            if (locationC == null) locationC = bundle.c
             if (locationF == null) locationF = bundle.speed
             if (locationR == null) locationR = bundle.r
-            if (parkingEnum == null) parkingEnum = bundle.parkingEnum
+            if (locationExtraBools.isEmpty() && bundle.extraBools.isNotEmpty()) {
+                locationExtraBools = bundle.extraBools
+            }
+            // Replace cached false-positive parking (small enums without CAR_PARKED).
+            val cachedParkOk = locationC != null &&
+                resolveCarParkedConstant(locationC!!.returnType) != null
+            if (!cachedParkOk) {
+                locationC = bundle.c
+                parkingEnum = bundle.parkingEnum
+            } else if (parkingEnum == null) {
+                parkingEnum = bundle.parkingEnum
+            }
+        }
+
+        // Customize / PhoneActivityLaunchr reads LocationManager parking; if the full
+        // LocationManager shape still missed, resolve parking alone via stable strings.
+        val parkOk = locationC != null &&
+            resolveCarParkedConstant(locationC!!.returnType) != null
+        if (!parkOk) {
+            resolveParkingGetter(ctx.classLoader, apkPath, parkingEnum)?.let { parking ->
+                locationC = parking
+                parkingEnum = parking.returnType
+                ModuleLog.gearhead(
+                    "GH-DRIVE-010",
+                    "parking via PhoneActivityLaunchr/LocationManager anchor " +
+                        "${parking.declaringClass.name}.${parking.name}()",
+                    always = true,
+                )
+            }
+        }
+
+        if (fusedParkingLd == null || !isValidFusedParkingLiveDataClass(fusedParkingLd!!)) {
+            fusedParkingLd = resolveFusedParkingLiveDataClass(ctx.classLoader, apkPath)
+        }
+        if (parkedAppStop == null || !isValidParkedAppStopMethod(parkedAppStop!!)) {
+            parkedAppStop = resolveParkedAppStopMethod(ctx.classLoader, apkPath)
         }
 
         if (parkedOnlyRestricted == null) {
@@ -336,7 +376,10 @@ object GearheadSignatureDiscovery {
             locationC != base.locationParkingState ||
             locationF != base.locationSpeed ||
             locationR != base.locationConfigAllowed ||
+            locationExtraBools != base.locationExtraBools ||
             parkingEnum != base.parkingEnumClass ||
+            fusedParkingLd != base.fusedParkingLiveDataClass ||
+            parkedAppStop != base.parkedAppStopMethod ||
             carAppBlocked != base.carAppKeyboardBlocked ||
             carAppConstraints != base.carAppConstraintsClass ||
             carAppHostBlocked != base.carAppHostKeyboardBlocked ||
@@ -349,7 +392,10 @@ object GearheadSignatureDiscovery {
         if (changed) {
             ModuleLog.gearhead(
                 "GH-DRIVE-010",
-                "driving-gate enrich locQ=${locationQ != null} locR=${locationR != null} " +
+                "driving-gate enrich locQ=${locationQ != null} locS=${locationS != null} " +
+                    "locC=${locationC != null} locR=${locationR != null} " +
+                    "locExtra=${locationExtraBools.size} fusedLd=${fusedParkingLd != null} " +
+                    "parkedAppStop=${parkedAppStop != null} " +
                     "carAppBlocked=${carAppBlocked != null} carAppHost=${carAppHostBlocked != null} " +
                     "parkedOnly=${parkedOnlyRestricted != null} " +
                     "kbdForceDisabled=${keyboardForceDisabled != null} " +
@@ -366,7 +412,10 @@ object GearheadSignatureDiscovery {
             locationParkingState = locationC,
             locationSpeed = locationF,
             locationConfigAllowed = locationR,
+            locationExtraBools = locationExtraBools,
             parkingEnumClass = parkingEnum,
+            fusedParkingLiveDataClass = fusedParkingLd,
+            parkedAppStopMethod = parkedAppStop,
             carAppKeyboardBlocked = carAppBlocked,
             carAppConstraintsClass = carAppConstraints,
             carAppHostKeyboardBlocked = carAppHostBlocked,
@@ -378,12 +427,17 @@ object GearheadSignatureDiscovery {
     }
 
     private data class LocationManagerBundle(
-        val q: Method,
-        val s: Method,
+        /** Keyboard-allowed bool; letter `q` preferred, nullable when R8 renamed (AA 18.3+). */
+        val q: Method?,
+        /** Unlimited / parked-allowed bool; letter `s` preferred, nullable when renamed. */
+        val s: Method?,
+        /** Parking enum getter — required for Customize / PhoneActivityLaunchr. */
         val c: Method,
         val r: Method?,
         val speed: Method?,
         val parkingEnum: Class<*>,
+        /** Remaining 0-arg bools (video-allowed etc.) after q/s/r assignment. */
+        val extraBools: List<Method> = emptyList(),
     )
 
     private data class CarAppBlockedBundle(
@@ -399,7 +453,7 @@ object GearheadSignatureDiscovery {
     ): LocationManagerBundle? {
         val candidates = linkedSetOf<String>()
         apkPath?.let {
-            // Preferred seed "lib" is 17.4-era; 18.1+ still has GH.LocationManager near lzl.
+            // Preferred seed "lib" is 17.4-era; 18.1+ still has GH.LocationManager near lzl/ndt.
             candidates += findDexClassNamesNearNeedle(it, "GH.LocationManager", "lib")
             candidates += findDexClassNamesNearNeedle(it, "GH.UnlimitedPrvdr", null)
             candidates += findDexClassNamesNearNeedle(it, "Keyboard/config enabled changed", "lib")
@@ -411,15 +465,24 @@ object GearheadSignatureDiscovery {
             candidates += parkingEnumHint.simpleName
         }
 
+        var best: LocationManagerBundle? = null
+        var bestScore = -1
         for (name in candidates) {
-            locationBundleFromClass(classLoader, name)?.let { bundle ->
-                ModuleLog.gearhead(
-                    "GH-DRIVE-010",
-                    "LocationManager via ${bundle.q.declaringClass.name}",
-                    always = true,
-                )
-                return bundle
+            val bundle = locationBundleFromClass(classLoader, name) ?: continue
+            val score = locationBundleScore(bundle)
+            if (score > bestScore) {
+                best = bundle
+                bestScore = score
             }
+        }
+        if (best != null) {
+            ModuleLog.gearhead(
+                "GH-DRIVE-010",
+                "LocationManager via ${best.c.declaringClass.name} " +
+                    "(park=${best.c.name} q=${best.q?.name} s=${best.s?.name} score=$bestScore)",
+                always = true,
+            )
+            return best
         }
 
         if (apkPath == null) return null
@@ -434,7 +497,8 @@ object GearheadSignatureDiscovery {
                     locationBundleFromClass(classLoader, name)?.let { bundle ->
                         ModuleLog.gearhead(
                             "GH-DRIVE-010",
-                            "LocationManager via shape ${bundle.q.declaringClass.name}",
+                            "LocationManager via shape ${bundle.c.declaringClass.name} " +
+                                "(park=${bundle.c.name})",
                             always = true,
                         )
                         return bundle
@@ -445,36 +509,177 @@ object GearheadSignatureDiscovery {
         return null
     }
 
+    private fun locationBundleScore(bundle: LocationManagerBundle): Int {
+        var score = 10 // valid CAR_PARKED parking getter
+        if (bundle.q != null) score += 3
+        if (bundle.s != null) score += 3
+        if (bundle.r != null) score += 2
+        if (bundle.speed != null) score += 1
+        // Prefer hosts that look like LocationManager (several 0-arg bools), not a
+        // neighbor that only exposes an unrelated small enum (AA 18.3 false positive).
+        val boolCount = listOfNotNull(bundle.q, bundle.s, bundle.r).size
+        score += boolCount * 2
+        return score
+    }
+
+    /**
+     * LocationManager shape: parking enum getter is required and must resolve
+     * `CAR_PARKED`; 0-arg boolean / Float getters are optional. Letter names
+     * (q/s/r/f/d) are soft preferences only so AA 18.3+ (bools renamed to s/t/u/v,
+     * no boolean q) still unlocks Customize.
+     */
     private fun locationBundleFromClass(classLoader: ClassLoader, className: String): LocationManagerBundle? {
         val clazz = loadObfuscatedClass(classLoader, className) ?: return null
         if (clazz.isInterface || Modifier.isAbstract(clazz.modifiers)) return null
-        val q = clazz.declaredMethods.firstOrNull {
-            it.name == "q" &&
-                it.parameterCount == 0 &&
-                it.returnType == Boolean::class.javaPrimitiveType
-        } ?: return null
-        val s = clazz.declaredMethods.firstOrNull {
-            it.name == "s" &&
-                it.parameterCount == 0 &&
-                it.returnType == Boolean::class.javaPrimitiveType
-        } ?: return null
-        // Parking getter was `c()` on 17.4; AA 18.1 uses another 0-arg enum return (e.g. e()->lys).
+        // Parking getter was `c()` on 17.4; AA 18.x may keep `c()` or rename — match by shape.
         val parkingGetter = clazz.declaredMethods.firstOrNull {
             it.parameterCount == 0 &&
+                !Modifier.isStatic(it.modifiers) &&
                 it.returnType.isEnum &&
-                isParkingEnum(it.returnType)
+                isParkingEnum(it.returnType) &&
+                resolveCarParkedConstant(it.returnType) != null
         } ?: return null
-        val r = clazz.declaredMethods.firstOrNull {
-            it.name == "r" &&
-                it.parameterCount == 0 &&
+
+        val boolGetters = clazz.declaredMethods.filter {
+            it.parameterCount == 0 &&
+                !Modifier.isStatic(it.modifiers) &&
                 it.returnType == Boolean::class.javaPrimitiveType
         }
+        val used = mutableSetOf<Method>()
+        fun preferBool(vararg names: String): Method? {
+            for (name in names) {
+                val hit = boolGetters.firstOrNull { it.name == name } ?: continue
+                if (used.add(hit)) return hit
+            }
+            val fallback = boolGetters.firstOrNull { it !in used } ?: return null
+            used.add(fallback)
+            return fallback
+        }
+
+        // Prefer historical letters; otherwise take remaining 0-arg bools so renamed
+        // AA 18.3 gates (s/t/u/v, no boolean q) still get force-true hooks.
+        val q = preferBool("q")
+        val s = preferBool("s")
+        // Config allowed: historical `r`; AA 18.3 uses `t` beside keyboard `s`.
+        val r = preferBool("r", "t")
+        // Leftovers include video-allowed (ex. `v` / type-11 bit 0) for YouTube.
+        val extraBools = boolGetters.filter { it !in used }
+
         val speed = clazz.declaredMethods.firstOrNull {
             it.parameterCount == 0 &&
+                !Modifier.isStatic(it.modifiers) &&
                 it.returnType == java.lang.Float::class.java &&
                 (it.name == "f" || it.name == "d")
+        } ?: clazz.declaredMethods.firstOrNull {
+            it.parameterCount == 0 &&
+                !Modifier.isStatic(it.modifiers) &&
+                it.returnType == java.lang.Float::class.java
         }
-        return LocationManagerBundle(q, s, parkingGetter, r, speed, parkingGetter.returnType)
+
+        return LocationManagerBundle(
+            q,
+            s,
+            parkingGetter,
+            r,
+            speed,
+            parkingGetter.returnType,
+            extraBools,
+        )
+    }
+
+    /**
+     * Parking-only discovery for Customize (`GH.PhoneActivityLaunchr` aborts on
+     * `CAR_MOVING`). Anchors on stable dex strings — never R8 class letters.
+     */
+    private fun resolveParkingGetter(
+        classLoader: ClassLoader,
+        apkPath: String?,
+        parkingEnumHint: Class<*>?,
+    ): Method? {
+        val candidates = linkedSetOf<String>()
+        apkPath?.let {
+            candidates += findDexClassNamesNearNeedle(it, "GH.LocationManager", null)
+            candidates += findDexClassNamesNearNeedle(it, "GH.PhoneActivityLaunchr", null)
+            candidates += findDexClassNamesNearNeedle(
+                it,
+                "Abort phone activity launch (user is driving)",
+                null,
+            )
+            candidates += findDexClassNamesNearNeedle(it, "CAR_PARKED", null)
+            candidates += findDexClassNamesNearNeedle(it, "CAR_MOVING", null)
+        }
+        if (parkingEnumHint != null) {
+            candidates += parkingEnumHint.simpleName
+        }
+
+        var best: Method? = null
+        var bestScore = -1
+        for (name in candidates) {
+            val getter = parkingGetterFromClass(classLoader, name) ?: continue
+            // Prefer LocationManager-like hosts (0-arg bools) over unrelated neighbors.
+            val bools = getter.declaringClass.declaredMethods.count {
+                it.parameterCount == 0 &&
+                    !Modifier.isStatic(it.modifiers) &&
+                    it.returnType == Boolean::class.javaPrimitiveType
+            }
+            val score = 10 + bools * 3
+            if (score > bestScore) {
+                best = getter
+                bestScore = score
+            }
+        }
+        if (best != null) return best
+
+        if (apkPath == null) return null
+        val dexFiles = collectDexFiles(classLoader, listOf(apkPath), null)
+        val seen = linkedSetOf<String>()
+        for ((_, dex) in dexFiles) {
+            runCatching {
+                val entries = dex.entries()
+                while (entries.hasMoreElements()) {
+                    val name = normalizeDexClassName(entries.nextElement())
+                    if (!isObfuscatedGearheadClass(name) || !seen.add(name)) continue
+                    parkingGetterFromClass(classLoader, name)?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun parkingGetterFromClass(classLoader: ClassLoader, className: String): Method? {
+        val clazz = loadObfuscatedClass(classLoader, className) ?: return null
+        if (clazz.isInterface || Modifier.isAbstract(clazz.modifiers)) return null
+        return clazz.declaredMethods.firstOrNull {
+            it.parameterCount == 0 &&
+                !Modifier.isStatic(it.modifiers) &&
+                it.returnType.isEnum &&
+                isParkingEnum(it.returnType) &&
+                resolveCarParkedConstant(it.returnType) != null
+        }
+    }
+
+    /**
+     * Resolves the parked constant by enum **name** (`CAR_PARKED`), not R8 field
+     * letters (`a`/`b`/`c` on AA 18.3). Rejects unrelated small enums near the
+     * LocationManager dex window.
+     */
+    private fun resolveCarParkedConstant(enumClass: Class<*>): Any? {
+        if (!enumClass.isEnum) return null
+        @Suppress("UNCHECKED_CAST")
+        val asEnum = enumClass as Class<out Enum<*>>
+        for (name in listOf("CAR_PARKED", "GH_CAR_PARKED", "EVENT_CAR_PARKED")) {
+            runCatching { java.lang.Enum.valueOf(asEnum, name) }.getOrNull()?.let { return it }
+        }
+        return runCatching {
+            val field = enumClass.declaredFields.firstOrNull { field ->
+                (field.name == "CAR_PARKED" ||
+                    field.name == "GH_CAR_PARKED" ||
+                    field.name == "EVENT_CAR_PARKED") &&
+                    Modifier.isStatic(field.modifiers)
+            } ?: return@runCatching null
+            field.isAccessible = true
+            field.get(null)
+        }.getOrNull()
     }
 
     private fun resolveParkedOnlyRestricted(
@@ -483,38 +688,209 @@ object GearheadSignatureDiscovery {
     ): Method? {
         val candidates = linkedSetOf<String>()
         apkPath?.let {
-            candidates += findDexClassNamesNearNeedle(it, "CarApp.H.Constraints", "jve")
+            // Constraints log tag sits far from Llop; in AA 18.3 — use wide window + video string.
+            candidates += findDexClassNamesNearNeedle(
+                it,
+                "CarApp.H.Constraints",
+                null,
+                WIDE_NEEDLE_WINDOW,
+            )
+            candidates += findDexClassNamesNearNeedle(
+                it,
+                "Video allowed changed to %s dispatched to app %s",
+                null,
+                WIDE_NEEDLE_WINDOW,
+            )
+            candidates += findDexClassNamesNearNeedle(
+                it,
+                "Keyboard enablement changed to %s dispatched to app %s",
+                null,
+                WIDE_NEEDLE_WINDOW,
+            )
             candidates += findDexClassNamesNearNeedle(
                 it,
                 "ParkedOnlyOnClickListener onClick, restricted=%b",
-                "jve",
+                null,
+                WIDE_NEEDLE_WINDOW,
             )
-            candidates += findDexClassNamesNearNeedle(it, "ParkedOnlyOnClickListener onClick", "jve")
-            candidates += findDexClassNamesNearNeedle(it, "isParkedOnly=", null)
+            candidates += findDexClassNamesNearNeedle(it, "isParkedOnly=", null, WIDE_NEEDLE_WINDOW)
         }
-        candidates += listOf("jve")
         for (name in candidates) {
-            val clazz = loadObfuscatedClass(classLoader, name) ?: continue
-            val hit = clazz.declaredMethods.firstOrNull { isParkedOnlyRestrictedGate(it) }
-                ?: clazz.declaredMethods.firstOrNull {
-                    // AA 18+: method name may not stay `b`; keep ComponentName + static ()Z shape.
-                    Modifier.isStatic(it.modifiers) &&
-                        it.parameterCount == 0 &&
-                        it.returnType == Boolean::class.javaPrimitiveType &&
-                        !clazz.name.contains('$') &&
-                        clazz.declaredFields.any { f ->
-                            f.type.name == "android.content.ComponentName" &&
-                                !Modifier.isStatic(f.modifiers)
-                        }
-                }
-            if (hit != null) {
+            parkedOnlyGateFromClass(classLoader, name)?.let { hit ->
                 ModuleLog.gearhead(
                     "GH-DRIVE-010",
-                    "parked-only gate ${clazz.name}.${hit.name}()",
+                    "parked-only gate ${hit.declaringClass.name}.${hit.name}()",
                     always = true,
                 )
                 return hit
             }
+        }
+        // Full shape walk: static ()Z + ComponentName (AA 18.3 Constraints host).
+        if (apkPath == null) return null
+        val dexFiles = collectDexFiles(classLoader, listOf(apkPath), null)
+        val seen = linkedSetOf<String>()
+        for ((_, dex) in dexFiles) {
+            runCatching {
+                val entries = dex.entries()
+                while (entries.hasMoreElements()) {
+                    val name = normalizeDexClassName(entries.nextElement())
+                    if (!isObfuscatedGearheadClass(name) || !seen.add(name)) continue
+                    parkedOnlyGateFromClass(classLoader, name)?.let { hit ->
+                        ModuleLog.gearhead(
+                            "GH-DRIVE-010",
+                            "parked-only gate via shape ${hit.declaringClass.name}.${hit.name}()",
+                            always = true,
+                        )
+                        return hit
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun parkedOnlyGateFromClass(classLoader: ClassLoader, className: String): Method? {
+        val clazz = loadObfuscatedClass(classLoader, className) ?: return null
+        if (clazz.isInterface || clazz.name.contains('$')) return null
+        val hasComponent = clazz.declaredFields.any { f ->
+            f.type.name == "android.content.ComponentName" && !Modifier.isStatic(f.modifiers)
+        }
+        if (!hasComponent) return null
+        return clazz.declaredMethods.firstOrNull { isParkedOnlyRestrictedGate(it) }
+            ?: clazz.declaredMethods.firstOrNull {
+                Modifier.isStatic(it.modifiers) &&
+                    it.parameterCount == 0 &&
+                    it.returnType == Boolean::class.javaPrimitiveType
+            }
+    }
+
+    private fun isValidFusedParkingLiveDataClass(clazz: Class<*>): Boolean {
+        if (clazz.isInterface || Modifier.isAbstract(clazz.modifiers) || clazz.name.contains('$')) {
+            return false
+        }
+        val hasGetValue = generateSequence(clazz as Class<*>?) { it.superclass }
+            .flatMap { it.declaredMethods.asSequence() }
+            .any {
+                it.parameterCount == 0 &&
+                    !Modifier.isStatic(it.modifiers) &&
+                    it.returnType == Any::class.java &&
+                    (it.name == "e" || it.name == "getValue")
+            }
+        val hasParkingEnumField = clazz.declaredFields.any {
+            !Modifier.isStatic(it.modifiers) && it.type.isEnum && isParkingEnum(it.type)
+        }
+        val hasVoidRecompute = clazz.declaredMethods.count {
+            it.parameterCount == 0 &&
+                !Modifier.isStatic(it.modifiers) &&
+                it.returnType == Void.TYPE
+        } >= 2
+        return hasGetValue && hasParkingEnumField && hasVoidRecompute
+    }
+
+    /**
+     * GH.FusedParkingLD LiveData host (ex. ncs). Wide needle — tag sits ~36KB from Lncs;.
+     */
+    private fun resolveFusedParkingLiveDataClass(
+        classLoader: ClassLoader,
+        apkPath: String?,
+    ): Class<*>? {
+        val candidates = linkedSetOf<String>()
+        apkPath?.let {
+            candidates += findDexClassNamesNearNeedle(
+                it,
+                "GH.FusedParkingLD",
+                null,
+                WIDE_NEEDLE_WINDOW,
+            )
+            candidates += findDexClassNamesNearNeedle(
+                it,
+                "Fused parking state changed to %b",
+                null,
+                WIDE_NEEDLE_WINDOW,
+            )
+        }
+        for (name in candidates) {
+            val clazz = loadObfuscatedClass(classLoader, name) ?: continue
+            if (!isValidFusedParkingLiveDataClass(clazz)) continue
+            ModuleLog.gearhead(
+                "GH-DRIVE-010",
+                "FusedParkingLD via ${clazz.name}",
+                always = true,
+            )
+            return clazz
+        }
+        return null
+    }
+
+    private fun isValidParkedAppStopMethod(method: Method): Boolean {
+        if (method.returnType != Void.TYPE || method.parameterCount != 1) return false
+        if (Modifier.isStatic(method.modifiers) || Modifier.isAbstract(method.modifiers)) return false
+        val arg = method.parameterTypes[0]
+        if (arg.isPrimitive || arg == String::class.java || arg == CharSequence::class.java) {
+            return false
+        }
+        // Prefer observer bridges (dC/onChanged) or short names on synthetic holders.
+        return method.name == "dC" ||
+            method.name == "onChanged" ||
+            (method.name.length <= 2 && method.declaringClass.declaredFields.any { it.isSynthetic })
+    }
+
+    /**
+     * ParkedAppMgr stop observer — void(Object) near Stopping dashboard log.
+     * MethodReplacement no-ops it so isParkedOnly native apps are not killed.
+     */
+    private fun resolveParkedAppStopMethod(
+        classLoader: ClassLoader,
+        apkPath: String?,
+    ): Method? {
+        val candidates = linkedSetOf<String>()
+        apkPath?.let {
+            candidates += findDexClassNamesNearNeedle(
+                it,
+                "Stopping %s. Showing dashboard instead",
+                null,
+                WIDE_NEEDLE_WINDOW,
+            )
+            candidates += findDexClassNamesNearNeedle(
+                it,
+                "GH.ParkedAppMgr",
+                null,
+                WIDE_NEEDLE_WINDOW,
+            )
+        }
+        var best: Method? = null
+        var bestScore = -1
+        for (name in candidates) {
+            val clazz = loadObfuscatedClass(classLoader, name) ?: continue
+            for (method in clazz.declaredMethods) {
+                if (Modifier.isStatic(method.modifiers) || Modifier.isAbstract(method.modifiers)) {
+                    continue
+                }
+                if (method.returnType != Void.TYPE || method.parameterCount != 1) continue
+                val arg = method.parameterTypes[0]
+                if (arg.isPrimitive || arg == String::class.java || arg == CharSequence::class.java) {
+                    continue
+                }
+                // Bridge observers use Object; concrete payloads use short defpackage types.
+                var score = 0
+                if (method.name == "dC" || method.name == "onChanged") score += 10
+                if (method.name.length <= 2) score += 2
+                if (arg != Any::class.java) score += 5
+                if (clazz.declaredFields.any { it.isSynthetic }) score += 4
+                if (score > bestScore) {
+                    best = method
+                    bestScore = score
+                }
+            }
+        }
+        best?.let { hit ->
+            ModuleLog.gearhead(
+                "GH-DRIVE-010",
+                "ParkedAppMgr stop via ${hit.declaringClass.name}.${hit.name}(" +
+                    "${hit.parameterTypes[0].simpleName}) score=$bestScore",
+                always = true,
+            )
+            return hit
         }
         return null
     }
@@ -667,11 +1043,14 @@ object GearheadSignatureDiscovery {
         apkPath: String,
         needle: String,
         preferredSimpleName: String? = null,
+        windowBytes: Int = 4096,
     ): List<String> {
         // Always harvest short class descriptors near the string. Preferring an old R8 seed
         // (e.g. "lib") must NOT hide neighbors (AA 18.1 LocationManager is lzl, not lib).
+        // Video/fused/ParkedAppMgr log tags often sit ~30–40KB from L…; use WIDE_NEEDLE_WINDOW.
         val nearby = linkedSetOf<String>()
         val classRegex = Regex("""L(?:defpackage/)?([a-z]{2,5});""")
+        val half = windowBytes.coerceAtLeast(4096)
         runCatching {
             java.util.zip.ZipFile(File(apkPath)).use { zip ->
                 val dexNames = zip.entries().asSequence()
@@ -683,8 +1062,8 @@ object GearheadSignatureDiscovery {
                     val text = zip.getInputStream(entry).readBytes().toString(Charsets.ISO_8859_1)
                     var idx = text.indexOf(needle)
                     while (idx >= 0) {
-                        val start = (idx - 4096).coerceAtLeast(0)
-                        val end = (idx + needle.length + 4096).coerceAtMost(text.length)
+                        val start = (idx - half).coerceAtLeast(0)
+                        val end = (idx + needle.length + half).coerceAtMost(text.length)
                         val slice = text.substring(start, end)
                         for (match in classRegex.findAll(slice)) {
                             nearby.add(match.groupValues[1])
@@ -891,7 +1270,10 @@ object GearheadSignatureDiscovery {
             locationParkingState = method(TAG_LOC_C),
             locationSpeed = method(TAG_LOC_F),
             locationConfigAllowed = method(TAG_LOC_R),
+            locationExtraBools = methods(TAG_LOC_EXTRA_BOOL),
             parkingEnumClass = clazz(TAG_PARK_ENUM),
+            fusedParkingLiveDataClass = clazz(TAG_FUSED_PARKING_LD),
+            parkedAppStopMethod = method(TAG_PARKED_APP_STOP),
             assistantKeyboardEnabled = method(TAG_ASSIST_KBD),
             carUiTouchscreen = method(TAG_CAR_UI_A),
             carUiTouchpad = method(TAG_CAR_UI_B),
@@ -1318,6 +1700,7 @@ object GearheadSignatureDiscovery {
                 "carAppBlocked=${t.carAppKeyboardBlocked != null} " +
                 "carAppHost=${t.carAppHostKeyboardBlocked != null} " +
                 "locQ=${t.locationKeyboardEnabled != null} " +
+                "locC=${t.locationParkingState != null} " +
                 "kbdUpdate=${t.keyboardRestrictionUpdate != null} " +
                 "cache=${t.fromCache}",
             always = true,

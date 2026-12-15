@@ -138,7 +138,7 @@ AA updates may change obfuscated class names. If hooks stop working after an AA 
 
 ## Safety disclaimer
 
-Disabling driving-distraction protections may be illegal in your jurisdiction and increases crash risk. This module defaults to **disabled**. You are solely responsible for how you use it — only use when safe and legal.
+Disabling driving-distraction protections may be illegal in your jurisdiction and increases crash risk. This includes keyboard unlock **and** parked-only video (e.g. YouTube) while the vehicle is moving — watching video while driving is dangerous. Prefer passenger-only / parked use. This module defaults to **disabled**. You are solely responsible for how you use it — only use when safe and legal.
 
 ## Releases
 
