@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-14
+
+AA **18.3** parked-state unlocks: Customize while driving (#3) and YouTube / video parked-only (#2), via stable string/shape discovery (no R8 version tables).
+
 ### Added
 
 - **YouTube / video parked-only unlock** — force remaining LocationManager 0-arg bools (video bit), `GH.FusedParkingLD` LiveData → true, and no-op `GH.ParkedAppMgr` stop observer so parked-only native video apps can stay open while “moving”

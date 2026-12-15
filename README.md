@@ -121,9 +121,9 @@ Validation checklist: [docs/dhu_validation.md](docs/dhu_validation.md)
 
 | Component | Version |
 |-----------|---------|
-| Android Auto | 18.0.164204-release (also 17.4, 17.3, 17.1 in earlier releases) |
+| Android Auto | 18.3.665004 (also 18.1, 18.0, 17.4, 17.3, 17.1 in earlier releases) |
 | Google Maps | 26.42, 26.33, 26.31 (26.30 on 2.1.x) |
-| Module | 2.4.0 |
+| Module | 2.5.0 |
 | LSPosed API | 102 (libxposed) |
 
 AA updates may change obfuscated class names. If hooks stop working after an AA update, re-run jadx against the new gearhead APK and update [docs/gearhead_hook_targets.md](docs/gearhead_hook_targets.md).
