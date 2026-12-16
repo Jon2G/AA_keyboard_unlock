@@ -36,3 +36,19 @@ Two entries: tech-articles plans 12 (parked-only video) and 13 (launcher customi
 - Prefer public/stable surfaces; nothing version-specific. Verify in the
   car; keyboard unlock must keep working. Close only after Jonathan's
   in-car test confirms.
+
+## Finding 2026-12-16: investigate the driving-signal source (issue #3)
+- Keyboard unlock works in the real car, but customize, GameSnacks, and
+  Candy Crush Saga still show "Not available while driving" there.
+- The module currently does not hook Android system.
+- Hypothesis to investigate: the Android Auto app receives the driving signal
+  from the system or from the car/head unit itself, rather than only through
+  the path reproduced by the emulator's Shift+U driving mode.
+- Next diagnostic: log-only capture in the real car of where the signal
+  enters the Android Auto app, compared against emulator Shift+U. Identify
+  the earliest public/stable surface for that signal so hooks are
+  update-proof and version-agnostic; avoid version-specific or
+  obfuscated-internal dependencies.
+- Verify in the car; keyboard unlock must keep working. Close only after
+  Jonathan's in-car test confirms.
+
