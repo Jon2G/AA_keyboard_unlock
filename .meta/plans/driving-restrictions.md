@@ -52,3 +52,35 @@ Two entries: tech-articles plans 12 (parked-only video) and 13 (launcher customi
 - Verify in the car; keyboard unlock must keep working. Close only after
   Jonathan's in-car test confirms.
 
+
+## Research 2026-12-16: driving-signal source (issue #3)
+Full write-up with sources: https://github.com/Jon2G/AA_keyboard_unlock/issues/3#issuecomment-7783035007
+
+- Source of truth is the head unit, not Android system: Drive Level /
+  driving-status is a required vehicle-determined bitmask sent over the
+  sensor channel (NO_VIDEO 0x1, NO_KEYBOARD 0x2, NO_VOICE 0x4,
+  NO_CONFIG 0x8, LIMIT_MESSAGE_LEN 0x10). Gear, speed, and parking brake
+  are separate sensor streams.
+- DHU Shift+U (`restrict all`) only toggles the restriction bitmask;
+  `gear`, `parking_brake`, and `speed` are independent DHU sensor
+  commands. That explains emulator success vs real-car failure: DHU
+  defaults stay parked-like for gear/brake.
+- Leading hypothesis: customize and parked-only apps check a composite
+  parked state (driving status + gear = Park + parking brake engaged +
+  speed = 0). Current spoof covers driving status and speed only, which
+  is enough for keyboard but not for NO_CONFIG / parked-app gates.
+- Alternatives in order: a second cached-state consumer or process not
+  reached by the current callback hook; hook timing / latched initial
+  restricted state; phone GPS/activity fallback. AAOS surfaces
+  (CarUxRestrictions, CarDrivingStateManager) and CarConnection are not
+  the projection path; do not hook Android system.
+- Direction: normalize the full parked composite at the protocol sensor
+  ingress in gearhead, resolved by callback shape (existing discovery),
+  for update-proof, version-agnostic behavior.
+- Log-only diagnostic: all sensor types with raw ids and values before/
+  after spoof, HU vs DHU sensor sets, parked vs driving vs
+  stopped-in-Drive values, timing vs hook install, per-gate state and
+  process at tap time, phone GPS speed, and UI result per surface
+  (keyboard, customize, GameSnacks, Candy Crush Saga, YouTube).
+- Note: driving-status numbering differs by layer (type 11 in repo docs,
+  13 in some protocol references); log raw ids.
