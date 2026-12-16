@@ -15,3 +15,10 @@ One module: AA_keyboard_unlock. All Android Auto driving-restriction bypasses li
 
 ## Blog
 Two entries: tech-articles plans 12 (parked-only video) and 13 (launcher customization), with safety framing.
+
+## Finding 2026-12-16: emulator vs real car (issue #3)
+
+- Customize bypass works in the Mac emulator with Shift+U driving mode, but the real car still shows "Not available while driving".
+- Hypothesis: Shift+U in the emulator does not activate the same driving signal as the real head unit, so the hook covers the emulator path only. Emulator verification is not sufficient for this restriction.
+- Next diagnostic: log-only build in the real car. Capture which surface/flag changes when driving in the car vs the emulator (parked/driving state, CarUxRestrictions, projection state, and any restriction callback values), then adjust the hook to the real gate. Prefer public/stable surfaces, nothing version-specific.
+- Verify in the car; keyboard unlock must keep working. Close only after Jonathan's in-car test confirms.
