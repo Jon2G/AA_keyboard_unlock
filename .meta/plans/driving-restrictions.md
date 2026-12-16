@@ -22,3 +22,17 @@ Two entries: tech-articles plans 12 (parked-only video) and 13 (launcher customi
 - Hypothesis: Shift+U in the emulator does not activate the same driving signal as the real head unit, so the hook covers the emulator path only. Emulator verification is not sufficient for this restriction.
 - Next diagnostic: log-only build in the real car. Capture which surface/flag changes when driving in the car vs the emulator (parked/driving state, CarUxRestrictions, projection state, and any restriction callback values), then adjust the hook to the real gate. Prefer public/stable surfaces, nothing version-specific.
 - Verify in the car; keyboard unlock must keep working. Close only after Jonathan's in-car test confirms.
+
+## Finding 2026-12-16: GameSnacks and Candy Crush Saga (issue #3)
+- GameSnacks and Candy Crush Saga show the same "Not available while driving"
+  message on the real head unit, not just launcher customization.
+- This suggests a general driving-restriction signal on the real head unit
+  that the Mac emulator's Shift+U driving mode does not reproduce the same
+  way, rather than a customize-only gate.
+- Log-only diagnostic in the real car should capture the shared driving
+  state across customize, GameSnacks, and Candy Crush Saga (parked/driving
+  state, CarUxRestrictions, projection state, restriction callback values)
+  and compare against the emulator before adjusting the hook.
+- Prefer public/stable surfaces; nothing version-specific. Verify in the
+  car; keyboard unlock must keep working. Close only after Jonathan's
+  in-car test confirms.
