@@ -84,3 +84,113 @@ Full write-up with sources: https://github.com/Jon2G/AA_keyboard_unlock/issues/3
   (keyboard, customize, GameSnacks, Candy Crush Saga, YouTube).
 - Note: driving-status numbering differs by layer (type 11 in repo docs,
   13 in some protocol references); log raw ids.
+
+## Local DHU test recipe (2026-12-16): emulate the real-car driving signals
+
+Verified against the official DHU docs
+(https://developer.android.com/training/cars/testing/dhu); items marked
+*(inferred)* are test design, not documented behavior.
+
+### 0. Prerequisite: enable the sensors (verified)
+
+Sensor commands are **ignored** unless the sensor is enabled in the
+`[sensors]` section of the config `.ini` (all default to `false`).
+Default file: `~/.android/headunit.ini`, or pass `-c <file>`.
+
+```ini
+[sensors]
+driving_status = true
+gear = true
+parking_brake = true
+speed = true
+location = true
+```
+
+```bash
+cd $SDK_LOCATION/extras/google/auto
+./desktop-head-unit --usb -c /path/to/headunit.ini
+```
+
+Commands are typed in the terminal where DHU was started; several can be
+chained on one line with `;`. `sleep <seconds>` exists for scripting
+(`./desktop-head-unit < script.txt` also works).
+
+### 1. Verified commands
+
+| Command | Meaning |
+|---|---|
+| `restrict all` (`Shift+U`) | Enable all restrictions (driving-status bitmask) |
+| `restrict none` (`U`) | Disable all restrictions |
+| `gear 101` / `gear 100` / `gear 0` / `gear 102` | Park / Drive / Neutral / Reverse |
+| `parking_brake true\|false` | Parking brake engaged / released |
+| `speed <m/s>` | Vehicle speed in m/s (no value = deactivate sensor) |
+| `location <lat> <long> [accuracy] [altitude] [speed] [bearing]` | Location sensor; `NAN` skips a field |
+
+### 2. States to reproduce (order/timing inferred)
+
+Run each as one line, wait ~2 s, then test the surfaces. The physical
+order (brake -> gear -> speed -> restrict) mimics a real car; also run
+the reverse order once to check for order/latch sensitivity.
+
+**S0 - Fully parked (baseline, everything should open):**
+```
+restrict none; gear 101; parking_brake true; speed 0; sleep 2
+```
+
+**S1 - Bitmask only (the old Shift+U repro that passed):**
+```
+gear 101; parking_brake true; speed 0; restrict all; sleep 2
+```
+
+**S2 - Real-car driving (the failing composite):**
+```
+parking_brake false; gear 100; speed 3; sleep 1; speed 10; restrict all; sleep 2
+```
+(`speed 10` = 10 m/s, about 36 km/h.)
+
+**S3 - Stopped in Drive (traffic light):**
+```
+parking_brake false; gear 100; speed 0; restrict all; sleep 2
+```
+
+**S4 - Recovery to parked (latch check, run right after S2):**
+```
+speed 0; gear 101; parking_brake true; restrict none; sleep 2
+```
+
+**Ablations from S2 (one variable back to parked at a time):**
+```
+restrict all; gear 101; parking_brake false; speed 10   # only gear parked
+restrict all; gear 100; parking_brake true;  speed 10   # only brake parked
+restrict all; gear 100; parking_brake false; speed 0    # = S3, only speed parked
+restrict none; gear 100; parking_brake false; speed 10  # only bitmask cleared
+```
+
+**Cold-start / latch variant (inferred):** reconnect DHU and issue the
+S2 line immediately when Android Auto connects, before opening any
+gated surface; compare with transitioning S0 -> S2 after AA is loaded.
+
+**Optional GPS cross-check (inferred):** if S2 still does not reproduce,
+add a moving `location` fix (speed field > 0) to rule out a phone-side
+GPS/activity fallback; the phone itself stays stationary on the desk.
+
+### 3. Test matrix
+
+For every state, first with the module **off** (control: DHU must
+actually restrict, otherwise a pass is meaningless), then module **on**
+(expected: everything opens; a block in S2 but not S1 reproduces the
+real-car bug locally).
+
+| State | Keyboard | Customize | GameSnacks | Candy Crush | YouTube |
+|---|---|---|---|---|---|
+| S0 parked | | | | | |
+| S1 bitmask only | | | | | |
+| S2 driving composite | | | | | |
+| S3 stopped in Drive | | | | | |
+| S4 recovery | | | | | |
+| Ablations | | | | | |
+
+Record open/blocked per cell, plus the log-only sensor capture
+(raw ids and values before/after spoof) for S1 vs S2. Note: parked-only
+apps may not be offered by DHU the same way as in the car *(inferred)*;
+if a surface is absent, note it instead of treating it as a pass.
