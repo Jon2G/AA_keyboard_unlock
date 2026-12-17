@@ -2,19 +2,85 @@
 
 One module: AA_keyboard_unlock. All Android Auto driving-restriction bypasses live here.
 
-## Issues
-- #2 Bypass parked-only restriction for YouTube/video
-- #3 Bypass "App launcher customization not available while driving"
-
-## Approach
-1. Analyze gearhead with rea + jadx; find the real gates (parked/driving state, CarUxRestrictions, projection state).
-2. Prefer public/stable surfaces; nothing version-specific or obfuscated-internal dependent — hooks broke on every AA release before. Degrade gracefully.
-3. Log-only diagnostic build first if the gate is unclear.
-4. Verify on device with current AA beta; keyboard unlock must keep working.
-5. Release with changelog; close issues only after Jonathan's device test confirms.
+## Parent issues
+- #2 Bypass parked-only restriction for YouTube/video ("YouTube is not available while driving"; passenger/parked safety framing required).
+- #3 Bypass launcher customization / parked-only apps ("Not available while driving" on Customize, GameSnacks, Candy Crush Saga in the real car; keyboard unlock already works there).
 
 ## Blog
-Two entries: tech-articles plans 12 (parked-only video) and 13 (launcher customization), with safety framing.
+- One entry: tech-articles plan 12 (parked-only video, #2), with passenger/parked safety framing and a distraction warning.
+- No blog entry for launcher customization (#3).
+
+## Phased sub-issues
+Shared phases are attached to #3 as the principal parent, because the driving-signal evidence and the real-car vs DHU differential live on #3; #2 cross-references them as blockers instead of duplicating the shared work. #2 and #3 verify and close independently.
+
+1. #4 Phase 1 (shared, parent #3, blocks #2): log-only sensor ingress diagnostic across DHU states and real car.
+2. #5 Phase 2 (shared, parent #3, blocks #2): normalize the full parked composite at gearhead sensor ingress, DHU-verified.
+3. #6 Phase 3 (#3, parent #3): real-car verification and release prep for launcher customization and parked-only apps.
+4. #7 Phase 4 (#2, parent #2): YouTube parked-only video verification, safety framing, blog plan 12 inputs and release docs. Can run in parallel with #6, including in the same real-car session.
+
+Reviewer role for every phase boundary: `.meta/agents/sensor-signal-diagnostic-reviewer.md` (this branch).
+
+## Architectural direction and guardrails
+- Signal source is the head unit, not Android system: driving-status bitmask (NO_VIDEO 0x1, NO_KEYBOARD 0x2, NO_VOICE 0x4, NO_CONFIG 0x8, LIMIT_MESSAGE_LEN 0x10) plus gear, parking brake and speed as separate sensor streams.
+- Normalize the proven parked composite at the gearhead protocol sensor ingress, resolved by callback shape: update-proof and version-agnostic, no obfuscated or version-specific dependencies, degrade gracefully.
+- Log-only diagnostic first; always log raw numeric sensor ids (driving-status numbering differs by layer, 11 vs 13).
+- Do not hook Android system / AAOS surfaces without new contradictory diagnostic evidence and explicit maintainer approval.
+- Keyboard unlock must keep working in every state. An absent surface is never a pass.
+- Close #2 and #3 only after maintainer confirmation in a real car; a DHU pass alone is insufficient.
+
+## Decision gates
+- Gate 1 (#4 -> #5): promote the composite hypothesis (H1) only if the module-off DHU control blocks in S2 and opens in S0, raw sensor diffs show unspoofed gear/parking-brake in S2 and real-car driving, ablations isolate the gating streams, and all gating streams reach the hooked ingress. Otherwise branch: H2 second cached-state consumer/process, H3 hook timing/latched initial state, H4 phone GPS/activity fallback (gearhead-internal only). Full criteria and falsification matrix: #4.
+- Gate 2 (#5 -> #6/#7): full DHU matrix (S0-S4, reverse order, ablations, cold-start) passes module-on after the module-off control blocks; keyboard non-regressed; graceful degradation verified; toggle-off cleanly restores unmodified delivery.
+- Gate 3 (real car -> release/closure, per parent): module-off control reproduced the exact restriction message in the car; module-on passed that parent's surfaces across driving, stopped-in-Drive, recovery and cold-connect (passenger-operated) with keyboard and Maps non-regressed; Keep a Changelog + SemVer + signed GitHub Release ready (plus #2 safety framing and blog plan 12 inputs); maintainer explicitly confirms in-car verification.
+
+## Toggle, privacy and rollback policy
+- Keyboard unlock stays independent of the new toggles. Video coverage (#2) defaults to off with passenger/parked safety framing; launcher/parked-apps coverage (#3) is separated by bitmask (NO_CONFIG vs NO_VIDEO) where Phase 1 proves that possible. If the composite proves indivisible, document the coupling and confirm toggle granularity with the maintainer. Diagnostic logging defaults to off.
+- Verify and document toggle timing (next sensor packet vs session reconnect).
+- Privacy: shared logs contain no raw GPS coordinates, VIN/serials, MAC/SSID, account ids, local paths or usernames. Location cross-checks log only coarse derived fields (present, has speed, speed zero vs non-zero).
+- Rollback/degradation: missing callback shapes or sensor streams log a warning and skip only the unresolved hook; never break projection startup or a working keyboard hook. If real-car testing shows navigation degradation, crash loops or keyboard regressions, gate the normalizer behind an opt-in experimental toggle or revert to the previous signed release.
+
+## Open questions for Phase 1
+- Exact current baseline: rewritten sensor ids, whether the whole bitmask is cleared or only NO_KEYBOARD, speed handling, hooked processes, current toggle UI.
+- YouTube baseline: whether it appears in DHU, and whether its gate is NO_VIDEO only, the full composite, a playback-time/separate-process check, or app-side.
+- DHU surface availability for GameSnacks, Candy Crush Saga and YouTube on the local setup.
+- Raw sensor ids and payload schemas at the hooked layer (gear enum, brake boolean/int, speed float/scaled int).
+- Side effects of spoofed speed/gear/brake on navigation and other consumers.
+- Head units that omit gear/parking-brake: rewrite-only vs event synthesis.
+- Toggle granularity and activation timing; target Android Auto builds (stable vs beta) for the verification bar; combined vs independent releases for #2/#3.
+- DHU recipe timings/order marked *(inferred)* need empirical validation in the first module-off run.
+
+## Regression matrix
+Status legend: `PASS` = surface opens/works as expected; `BLOCKED` = driving-restriction message shown; `ABSENT` = surface not offered in that environment (never counted as `PASS`); `Record` = observe and write down, no expectation asserted yet.
+
+| Environment | Mode | State | Keyboard | Customize (`#3`) | GameSnacks (`#3`) | Candy Crush (`#3`) | YouTube (`#2`) | Nav / Stability Check |
+|---|---|---|---|---|---|---|---|---|
+| **DHU** | Off (Control) | `S0` parked | Exp: PASS | Exp: PASS | Exp: PASS / ABSENT | Exp: PASS / ABSENT | Exp: PASS / ABSENT | Baseline OK |
+| **DHU** | Off (Control) | `S1` bitmask only | Exp: BLOCKED | Exp: BLOCKED | Exp: BLOCKED / ABSENT | Exp: BLOCKED / ABSENT | Exp: BLOCKED / ABSENT | Baseline OK |
+| **DHU** | Off (Control) | `S2` driving composite (phys + rev) | Exp: BLOCKED | Exp: BLOCKED | Exp: BLOCKED / ABSENT | Exp: BLOCKED / ABSENT | Exp: BLOCKED / ABSENT | Baseline OK |
+| **DHU** | Off (Control) | `S3` stopped in Drive | Record | Record | Record / ABSENT | Record / ABSENT | Record / ABSENT | Baseline OK |
+| **DHU** | Off (Control) | `S4` recovery to parked | Exp: PASS | Exp: PASS | Exp: PASS / ABSENT | Exp: PASS / ABSENT | Exp: PASS / ABSENT | Baseline OK |
+| **DHU** | Off (Control) | 4 single-var ablations from `S2` | Record | Record | Record / ABSENT | Record / ABSENT | Record / ABSENT | Baseline OK |
+| **DHU** | Off (Control) | Cold-start `S2` | Exp: BLOCKED | Exp: BLOCKED | Exp: BLOCKED / ABSENT | Exp: BLOCKED / ABSENT | Exp: BLOCKED / ABSENT | Baseline OK |
+| **DHU** | On | `S0` parked | PASS | PASS | PASS / ABSENT | PASS / ABSENT | PASS / ABSENT | No crash |
+| **DHU** | On | `S1` bitmask only | PASS | PASS | PASS / ABSENT | PASS / ABSENT | PASS / ABSENT | No crash |
+| **DHU** | On | `S2` driving composite (phys + rev) | PASS | PASS | PASS / ABSENT | PASS / ABSENT | PASS / ABSENT | Maps/projection OK |
+| **DHU** | On | `S3` stopped in Drive | PASS | PASS | PASS / ABSENT | PASS / ABSENT | PASS / ABSENT | Maps/projection OK |
+| **DHU** | On | `S4` recovery to parked | PASS | PASS | PASS / ABSENT | PASS / ABSENT | PASS / ABSENT | No latch / crash |
+| **DHU** | On | 4 single-var ablations from `S2` | PASS | PASS | PASS / ABSENT | PASS / ABSENT | PASS / ABSENT | No crash |
+| **DHU** | On | Cold-start `S2` | PASS | PASS | PASS / ABSENT | PASS / ABSENT | PASS / ABSENT | No initial latch |
+| **DHU** *(if H4)* | Off / On | `S2` + moving `location` (`speed > 0`) | Record | Record | Record / ABSENT | Record / ABSENT | Record / ABSENT | GPS tracking OK |
+| **Real Car** | Off (Control) | Parked | PASS | PASS | PASS | PASS | PASS | Baseline OK |
+| **Real Car** | Off (Control) | Driving *(passenger)* | BLOCKED | BLOCKED | BLOCKED | BLOCKED | BLOCKED | Baseline OK |
+| **Real Car** | Off (Control) | Stopped in Drive | Record | Record | Record | Record | Record | Baseline OK |
+| **Real Car** | On | Parked | PASS | PASS | PASS | PASS | PASS | No crash |
+| **Real Car** | On | Driving *(passenger)* | PASS | PASS | PASS | PASS | PASS *(Phase 4)* | Maps/GPS/audio OK |
+| **Real Car** | On | Stopped in Drive | PASS | PASS | PASS | PASS | PASS *(Phase 4)* | Maps/GPS OK |
+| **Real Car** | On | Recovery to Park | PASS | PASS | PASS | PASS | PASS *(Phase 4)* | Clean recovery |
+| **Real Car** | On | Cold-connect *(out of Park / driving, passenger)* | PASS | PASS | PASS | PASS | PASS *(Phase 4)* | No initial latch |
+| **Real Car** | Toggle OFF | Driving *(passenger)* | Per toggle | BLOCKED | BLOCKED | BLOCKED | BLOCKED | Clean rollback |
+
+
+---
 
 ## Finding 2026-12-16: emulator vs real car (issue #3)
 
