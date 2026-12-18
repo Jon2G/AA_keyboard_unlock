@@ -35,6 +35,23 @@ grep -E '\[INSTALL\]|\[GH-INSTALL\]|\[MAPS-INSTALL\]' "$LOG" | tail -5 || echo "
 section "Gearhead keyboard unlock (external Car apps)"
 grep -E 'xcu\.h|xdl\.d|xdb\.onStart|forced c=false|gxy\.d\(\)|lgz\.a\(\) forced true' "$LOG" | tail -10 || echo "(none)"
 
+section "Sensor ingress diagnostic (GH-DIAG-*)"
+diag_init=$(grep -c '\[GH-DIAG-INIT\]' "$LOG" 2>/dev/null || true)
+diag_sensor=$(grep -c '\[GH-DIAG-SENSOR\]' "$LOG" 2>/dev/null || true)
+diag_consumer=$(grep -c '\[GH-DIAG-CONSUMER\]' "$LOG" 2>/dev/null || true)
+if [[ "${diag_init:-0}" -gt 0 || "${diag_sensor:-0}" -gt 0 || "${diag_consumer:-0}" -gt 0 ]]; then
+  echo "Counts: init=${diag_init:-0} sensor_events=${diag_sensor:-0} consumer_events=${diag_consumer:-0}"
+  grep '\[GH-DIAG-INIT\]' "$LOG" | tail -5 || true
+  echo "Unique raw sensor IDs observed:"
+  grep '\[GH-DIAG-SENSOR\]' "$LOG" | grep -oE 'proc=[^ ]+ via=[^ ]+ rawId=[0-9]+' | sort | uniq -c | sort -rn || true
+  echo "Recent sensor events:"
+  grep '\[GH-DIAG-SENSOR\]' "$LOG" | tail -15 || true
+  echo "Recent consumer events:"
+  grep '\[GH-DIAG-CONSUMER\]' "$LOG" | tail -10 || true
+else
+  echo "(none — enable sensor_diagnostic=1 on a debug/logging build for Phase 1 traces)"
+fi
+
 section "Maps driving instrumentation (logging build required)"
 grep -E 'MAPS-DRIVE-00[0-9]|MAPS-DRIVE-01[0-2]|MAPS-DRIVE-020' "$LOG" | tail -30 || echo "(none — install logging APK and reopen Maps)"
 

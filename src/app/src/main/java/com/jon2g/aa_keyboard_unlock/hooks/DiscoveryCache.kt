@@ -17,8 +17,8 @@ import java.lang.reflect.Method
  */
 object DiscoveryCache {
     /** Bump when discovery rules change so stale false-positive caches are discarded. */
-    /** 33: FusedParkingLD must expose e()/getValue (reject clone false-positives); stricter ParkedAppMgr stop. */
-    const val SCHEMA_VERSION = 33
+    /** 35: GH.BaseSpeedProvider discovery via LocationManager field graph + anchor fallback (#5). */
+    const val SCHEMA_VERSION = 35
 
     private const val PREFS_NAME = "aa_keyboard_unlock_discovery_v$SCHEMA_VERSION"
     private const val KEY_FINGERPRINT = "fingerprint"

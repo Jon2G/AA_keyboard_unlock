@@ -11,10 +11,16 @@ object ModulePrefs {
 
     const val KEY_ENABLED = "enabled"
     const val KEY_MAPS_BEHAVIORAL_HOOKS = "maps_behavioral_hooks"
+    const val KEY_UNLOCK_LAUNCHER_PARKED_APPS = "unlock_launcher_parked_apps"
+    const val KEY_UNLOCK_VIDEO_PARKED_ONLY = "unlock_video_parked_only"
+    const val KEY_SENSOR_DIAGNOSTIC = "sensor_diagnostic"
     const val KEY_MAPS_MIC_UNTIL = "maps_mic_until"
 
     const val DEFAULT_ENABLED = true
     const val DEFAULT_MAPS_BEHAVIORAL_HOOKS = true
+    const val DEFAULT_UNLOCK_LAUNCHER_PARKED_APPS = true
+    const val DEFAULT_UNLOCK_VIDEO_PARKED_ONLY = true
+    const val DEFAULT_SENSOR_DIAGNOSTIC = false
 
     /** LSPosed allows world-readable prefs when [xposedsharedprefs] manifest meta-data is set. */
     private const val MODE_WORLD_READABLE = 0x00000001
@@ -26,47 +32,49 @@ object ModulePrefs {
     /** Baked in at compile time — install the logging APK to capture MAPS-DRIVE traces. */
     fun isDebug(): Boolean = BuildConfig.MODULE_DEBUG
 
-    fun isEnabled(): Boolean {
-        readViaXSharedPreferences(KEY_ENABLED, DEFAULT_ENABLED)?.let {
-            lastPrefSource = "xsp"
-            return it
-        }
-        readViaPackageContext(KEY_ENABLED, DEFAULT_ENABLED)?.let {
-            lastPrefSource = "pkgctx"
-            return it
-        }
-        readViaProvider(KEY_ENABLED, DEFAULT_ENABLED)?.let {
-            lastPrefSource = "provider"
-            return it
-        }
-        readViaLabMirror(KEY_ENABLED)?.let {
-            lastPrefSource = "labmirror"
-            return it
-        }
-        lastPrefSource = "default"
-        return DEFAULT_ENABLED
+    fun isEnabled(): Boolean = readBooleanPref(KEY_ENABLED, DEFAULT_ENABLED)
+
+    fun isMapsBehavioralHooksEnabled(): Boolean =
+        readBooleanPref(KEY_MAPS_BEHAVIORAL_HOOKS, DEFAULT_MAPS_BEHAVIORAL_HOOKS)
+
+    /** Launcher customization + parked-only apps (#3: Customize, GameSnacks, Candy Crush). */
+    fun isUnlockLauncherParkedAppsEnabled(): Boolean =
+        readBooleanPref(KEY_UNLOCK_LAUNCHER_PARKED_APPS, DEFAULT_UNLOCK_LAUNCHER_PARKED_APPS)
+
+    /** Parked-only video (#2: YouTube). Passenger/parked use only. */
+    fun isUnlockVideoParkedOnlyEnabled(): Boolean =
+        readBooleanPref(KEY_UNLOCK_VIDEO_PARKED_ONLY, DEFAULT_UNLOCK_VIDEO_PARKED_ONLY)
+
+    /** Shared parked-composite normalizer is active whenever master + (#3 or #2) are on. */
+    fun isAnyParkedCompositeEnabled(): Boolean =
+        isEnabled() && (isUnlockLauncherParkedAppsEnabled() || isUnlockVideoParkedOnlyEnabled())
+
+    /** Log-only sensor ingress diagnostic (Phase 1 / #4). Always false on release builds. */
+    fun isSensorDiagnosticEnabled(): Boolean {
+        if (!BuildConfig.MODULE_DEBUG) return false
+        return readBooleanPref(KEY_SENSOR_DIAGNOSTIC, DEFAULT_SENSOR_DIAGNOSTIC)
     }
 
-    fun isMapsBehavioralHooksEnabled(): Boolean {
-        readViaXSharedPreferences(KEY_MAPS_BEHAVIORAL_HOOKS, DEFAULT_MAPS_BEHAVIORAL_HOOKS)?.let {
+    private fun readBooleanPref(key: String, default: Boolean): Boolean {
+        readViaXSharedPreferences(key, default)?.let {
             lastPrefSource = "xsp"
             return it
         }
-        readViaPackageContext(KEY_MAPS_BEHAVIORAL_HOOKS, DEFAULT_MAPS_BEHAVIORAL_HOOKS)?.let {
+        readViaPackageContext(key, default)?.let {
             lastPrefSource = "pkgctx"
             return it
         }
-        readViaProvider(KEY_MAPS_BEHAVIORAL_HOOKS, DEFAULT_MAPS_BEHAVIORAL_HOOKS)?.let {
+        readViaProvider(key, default)?.let {
             lastPrefSource = "provider"
             return it
         }
         // Rooted-lab mirror (set-module-prefs.sh syncs here) — survives SELinux on app prefs.
-        readViaLabMirror(KEY_MAPS_BEHAVIORAL_HOOKS)?.let {
+        readViaLabMirror(key)?.let {
             lastPrefSource = "labmirror"
             return it
         }
         lastPrefSource = "default"
-        return DEFAULT_MAPS_BEHAVIORAL_HOOKS
+        return default
     }
 
     /** World-readable prefs mirror for adb/lab when XSP/provider fail under SELinux. */
@@ -89,8 +97,11 @@ object ModulePrefs {
                 .newInstance(MODULE_PACKAGE, PREFS_NAME)
             runCatching { clazz.getMethod("makeWorldReadable").invoke(pref) }
             clazz.getMethod("reload").invoke(pref)
-            // Do not require File.canRead() — SELinux may deny the check while getBoolean works
-            // under LSPosed xposedsharedprefs, and early hooks may race the file.
+            // When SELinux blocks direct file reads (Android 17 / Vector), getBoolean silently
+            // returns `default` instead of throwing. Require `contains(key)` so unreadable XSP
+            // falls through to ContentProvider / labmirror instead of pinning defaults.
+            val hasKey = clazz.getMethod("contains", String::class.java).invoke(pref, key) as? Boolean
+            if (hasKey != true) return null
             clazz.getMethod("getBoolean", String::class.java, Boolean::class.javaPrimitiveType)
                 .invoke(pref, key, default) as Boolean
         }.getOrNull()
@@ -100,7 +111,9 @@ object ModulePrefs {
         val caller = hookContext() ?: return null
         return runCatching {
             val moduleCtx = caller.createPackageContext(MODULE_PACKAGE, Context.CONTEXT_IGNORE_SECURITY)
-            appPrefs(moduleCtx).getBoolean(key, default)
+            val prefs = appPrefs(moduleCtx)
+            if (!prefs.contains(key)) return null
+            prefs.getBoolean(key, default)
         }.getOrNull()
     }
 
@@ -109,10 +122,13 @@ object ModulePrefs {
         val uri = when (key) {
             KEY_ENABLED -> ModulePrefsProvider.URI_ENABLED
             KEY_MAPS_BEHAVIORAL_HOOKS -> ModulePrefsProvider.URI_MAPS_BEHAVIORAL_HOOKS
+            KEY_UNLOCK_LAUNCHER_PARKED_APPS -> ModulePrefsProvider.URI_UNLOCK_LAUNCHER_PARKED_APPS
+            KEY_UNLOCK_VIDEO_PARKED_ONLY -> ModulePrefsProvider.URI_UNLOCK_VIDEO_PARKED_ONLY
+            KEY_SENSOR_DIAGNOSTIC -> ModulePrefsProvider.URI_SENSOR_DIAGNOSTIC
             else -> return null
         }
         return runCatching {
-            ModulePrefsProvider.readBoolean(caller, uri, default)
+            ModulePrefsProvider.readBooleanOrNull(caller, uri)
         }.getOrNull()
     }
 
@@ -145,6 +161,33 @@ object ModulePrefs {
             KEY_MAPS_BEHAVIORAL_HOOKS,
             enabled,
             ModulePrefsProvider.URI_MAPS_BEHAVIORAL_HOOKS,
+        )
+    }
+
+    fun setUnlockLauncherParkedAppsEnabled(context: Context, enabled: Boolean) {
+        writeBooleanPref(
+            context,
+            KEY_UNLOCK_LAUNCHER_PARKED_APPS,
+            enabled,
+            ModulePrefsProvider.URI_UNLOCK_LAUNCHER_PARKED_APPS,
+        )
+    }
+
+    fun setUnlockVideoParkedOnlyEnabled(context: Context, enabled: Boolean) {
+        writeBooleanPref(
+            context,
+            KEY_UNLOCK_VIDEO_PARKED_ONLY,
+            enabled,
+            ModulePrefsProvider.URI_UNLOCK_VIDEO_PARKED_ONLY,
+        )
+    }
+
+    fun setSensorDiagnosticEnabled(context: Context, enabled: Boolean) {
+        writeBooleanPref(
+            context,
+            KEY_SENSOR_DIAGNOSTIC,
+            enabled,
+            ModulePrefsProvider.URI_SENSOR_DIAGNOSTIC,
         )
     }
 

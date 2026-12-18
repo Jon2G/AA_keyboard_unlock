@@ -80,7 +80,7 @@ jobs:
         env:
           ANDROID_SIGNING_PASSWORD: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
         run: |
-          ./gradlew assembleRelease assembleLogging \
+          ./gradlew testDebugUnitTest assembleRelease assembleLogging \
             -PversionName="${{ steps.version.outputs.version_name }}" \
             -PversionCode="${{ steps.version.outputs.version_code }}"
 
@@ -128,8 +128,10 @@ jobs:
           - External app text fields (WhatsApp reply, messaging, etc.)
           - Google Maps Car search bar (including drive mode / voice-only path)
           - Car App SearchTemplate / Voice Plate keyboard hints
+          - Launcher customization and parked-only apps (e.g. Customize, GameSnacks, Candy Crush)
+          - Parked-only video (e.g. YouTube) — passenger/parked use only
 
-          Mic dictation stays available; search taps open QWERTY instead of voice-only.
+          Mic dictation stays available; search taps open QWERTY instead of voice-only. Each unlock category has its own switch in module Settings.
 
           ### Requirements
 
@@ -138,26 +140,27 @@ jobs:
 
           ### First launch after install
 
-          Maps runs a one-time background discovery scan per Maps version (cache schema v27). Wait ~10–30s after first open before testing search tap; subsequent launches use the warm cache.
+          Gearhead and Maps run a one-time background discovery scan per app version (cache schema v35). Wait ~10–30s after first open; subsequent launches use the warm cache.
 
-          ### Highlights (v2.3.0+)
+          ### Highlights (v2.6.0)
 
-          - Upstream-first Gearhead sensor spoof (types 2 + 11) + LocationManager gates
-          - AppDecor keyboard force-disable phenotype defeat
-          - \`GH-SENSOR-011\` type-11 lab logging (logging/debug builds)
-          - Maps behavioral hooks remain until gearhead-only proof PASSes
+          - Version-agnostic parked-composite normalizer (\`rawId=2\` speed, \`rawId=6\` parking brake, \`rawId=7\` gear, selective \`rawId=11\` driving-status bitmask) leaving \`rawId=10\` GPS untouched for Maps navigation
+          - \`GH.BaseSpeedProvider\` + \`GH.FusedParkingLD\` LiveData push normalization (cold-start & moving-location safe)
+          - Independent Settings toggles for keyboard, launcher/parked-only apps, and parked-only video
+          - Cross-process preference fallback fix on Android 17 / Vector + Maps process-gating startup speedup
+          - Build-gated, default-off log-only sensor ingress diagnostic (\`-log\` / debug builds only; release builds remain silent)
 
           ### Tested with
 
-          - Android Auto \`18.0.164204-release\` (also 17.4)
-          - Google Maps \`26.42\` (also 26.31 / 26.33)
+          - Android Auto \`18.3.665004-release\` (also 18.0 / 17.4)
+          - Google Maps \`26.51\` (also 26.42 / 26.33 / 26.31)
           - LSPosed API 102 (libxposed)
 
           See [CHANGELOG](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md) for v${VERSION} details.
 
           ### Safety
 
-          Disabling driving-distraction protections may be illegal in your jurisdiction. Use only when safe and legal. Module defaults to **disabled**.
+          Disabling driving-distraction protections may be illegal in your jurisdiction and increases crash risk. This includes keyboard unlock, launcher/parked-only apps, **and** parked-only video (e.g. YouTube) while the vehicle is moving — watching video while driving is distracting and dangerous. Intended strictly for passenger or parked use; comply with all local traffic laws. Each unlock category can be toggled off independently in module Settings at any time, and the module is inactive until explicitly enabled and scoped in LSPosed Manager. You are solely responsible for how you use it.
           EOF
 
       - name: Create GitHub Release

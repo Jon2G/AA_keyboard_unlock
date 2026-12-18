@@ -4,6 +4,24 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-17
+
+Parked-composite normalization, `GH.BaseSpeedProvider` & `GH.FusedParkingLD` push hooks, independent per-category toggles with passenger/parked safety framing, and log-only sensor ingress diagnostic mode (`#4`, `#5`, `#3`, `#2`).
+
+### Added
+
+- **Version-agnostic parked-composite normalizer (`GearheadSensorNormalizer`)** — normalizes speed (`rawId=2`), parking brake (`rawId=6`), gear (`rawId=7`), and selective `rawId=11` driving-status bits (`NO_KEYBOARD_INPUT`/`LIMIT_MESSAGE_LEN`, `NO_CONFIG`, `NO_VIDEO`) while leaving `rawId=10` location untouched for Google Maps navigation
+- **`GH.BaseSpeedProvider` speed-to-parking hook (`DiscoveryCache` schema v35)** — discovered via `LocationManager` field graph + stable DEX anchors (`void(Float, long)`), normalizing head-unit speed, head-unit location speed, and phone GPS fallback for Gearhead's parking state without modifying raw `Location` objects
+- **`GH.FusedParkingLD` LiveData push hook** — normalizes `void(Object)` boolean emissions (`false -> true`) to prevent cold-start latch regressions
+- **Independent Settings toggles & safety framing** — separate switches for **Launcher customization & parked-only apps** (`#3`) and **Parked-only video (YouTube)** (`#2`), with passenger/parked-only disclaimer, distraction warning, and local traffic-law notice in UI, `README.md`, and release notes
+- **Log-only sensor ingress diagnostic (`GearheadSensorDiagnostic`, `#4`)** — default-off and strictly gated to `debug`/`logging` builds (`MODULE_DEBUG`), with `rawId=10` boolean coordinate redaction, rate-limiting, plus `scripts/dhu-driving-matrix.sh` and `scripts/redact-sensor-log.sh`
+- **JVM unit tests** — `GearheadSensorDiagnosticTest` and `GearheadSensorNormalizerTest`
+
+### Fixed
+
+- **Cross-process toggle propagation on Android 17 / Vector** — `ModulePrefs` now checks `contains(key)` on `XSharedPreferences`/`packageContext` and `ModulePrefsProvider.readBooleanOrNull()` returns `null` on missing cursors so `enabled=0` and toggle-OFF rollbacks cleanly take effect via ContentProvider / lab mirror
+- **Maps startup overhead** — gated `GearheadHooks.install` and `MapsHooks.install` on `processName.startsWith(pkg)` in `AaKeyboardUnlockModule` to prevent redundant Gearhead DEX discovery inside `com.google.android.apps.maps`
+
 ## [2.5.0] - 2026-12-14
 
 AA **18.3** parked-state unlocks: Customize while driving (#3) and YouTube / video parked-only (#2), via stable string/shape discovery (no R8 version tables).

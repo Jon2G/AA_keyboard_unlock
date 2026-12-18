@@ -24,8 +24,8 @@ class AaKeyboardUnlockModule : XposedModule() {
     override fun onPackageReady(param: PackageReadyParam) {
         val ctx = HookContext.from(param, this, processName)
         when (param.packageName) {
-            GEARHEAD_PKG -> GearheadHooks.install(ctx)
-            MAPS_PKG -> MapsHooks.install(ctx)
+            GEARHEAD_PKG -> if (processName.startsWith(GEARHEAD_PKG)) GearheadHooks.install(ctx)
+            MAPS_PKG -> if (processName.startsWith(MAPS_PKG)) MapsHooks.install(ctx)
         }
     }
 

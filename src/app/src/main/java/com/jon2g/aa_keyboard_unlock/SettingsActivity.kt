@@ -52,6 +52,43 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+        findViewById<MaterialSwitch>(R.id.switch_unlock_launcher_parked_apps).apply {
+            isChecked = prefs.getBoolean(
+                ModulePrefs.KEY_UNLOCK_LAUNCHER_PARKED_APPS,
+                ModulePrefs.DEFAULT_UNLOCK_LAUNCHER_PARKED_APPS,
+            )
+            setOnCheckedChangeListener { _, checked ->
+                ModulePrefs.setUnlockLauncherParkedAppsEnabled(this@SettingsActivity, checked)
+            }
+        }
+
+        findViewById<MaterialSwitch>(R.id.switch_unlock_video_parked_only).apply {
+            isChecked = prefs.getBoolean(
+                ModulePrefs.KEY_UNLOCK_VIDEO_PARKED_ONLY,
+                ModulePrefs.DEFAULT_UNLOCK_VIDEO_PARKED_ONLY,
+            )
+            setOnCheckedChangeListener { _, checked ->
+                ModulePrefs.setUnlockVideoParkedOnlyEnabled(this@SettingsActivity, checked)
+            }
+        }
+
+        val diagSwitch = findViewById<MaterialSwitch>(R.id.switch_sensor_diagnostic)
+        val diagSummary = findViewById<TextView>(R.id.text_sensor_diagnostic_summary)
+        if (BuildConfig.MODULE_DEBUG) {
+            diagSwitch.visibility = View.VISIBLE
+            diagSummary.visibility = View.VISIBLE
+            diagSwitch.isChecked = prefs.getBoolean(
+                ModulePrefs.KEY_SENSOR_DIAGNOSTIC,
+                ModulePrefs.DEFAULT_SENSOR_DIAGNOSTIC,
+            )
+            diagSwitch.setOnCheckedChangeListener { _, checked ->
+                ModulePrefs.setSensorDiagnosticEnabled(this@SettingsActivity, checked)
+            }
+        } else {
+            diagSwitch.visibility = View.GONE
+            diagSummary.visibility = View.GONE
+        }
+
         findViewById<TextView>(R.id.text_debug_build).text =
             getString(
                 if (BuildConfig.MODULE_DEBUG) R.string.debug_build_on else R.string.debug_build_off

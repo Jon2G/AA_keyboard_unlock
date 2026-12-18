@@ -68,11 +68,35 @@ object GearheadDrivingSignalHooks {
         method.isAccessible = true
         HookChains.hookMethod(xposed, method, object : MethodHook() {
             override fun beforeHookedMethod(param: HookParam) {
-                if (!signalActive()) return
                 val expected = param.args.getOrNull(0) as? Int ?: return
-                when (expected) {
-                    SENSOR_TYPE_DRIVING_STATUS -> clearDrivingStatusBytes(param.thisObject)
-                    SENSOR_TYPE_CAR_SPEED -> zeroSpeedFloats(param.thisObject)
+                val diagActive = GearheadSensorDiagnostic.isActive()
+                val event = param.thisObject
+                val floats = extractFloats(event)
+                val bytes = extractBytes(event)
+                val preFloats = if (diagActive) floats?.copyOf() else null
+                val preBytes = if (diagActive) bytes?.copyOf() else null
+                val policy = GearheadSensorNormalizer.Policy.fromPrefs()
+                val result = GearheadSensorNormalizer.normalize(expected, floats, bytes, policy)
+                if (result.mutated) {
+                    val eventId = when (expected) {
+                        GearheadSensorNormalizer.SENSOR_TYPE_CAR_SPEED -> "GH-SENSOR-002"
+                        GearheadSensorNormalizer.SENSOR_TYPE_PARKING_BRAKE -> "GH-SENSOR-006"
+                        GearheadSensorNormalizer.SENSOR_TYPE_GEAR -> "GH-SENSOR-007"
+                        GearheadSensorNormalizer.SENSOR_TYPE_DRIVING_STATUS -> "GH-SENSOR-011"
+                        else -> "GH-SENSOR"
+                    }
+                    ModuleLog.gearhead(eventId, "${result.detail} via=CarSensorEvent", always = true)
+                }
+                if (diagActive) {
+                    GearheadSensorDiagnostic.recordCallbackEvent(
+                        via = "CarSensorEvent.${method.name}",
+                        rawId = expected,
+                        moduleEnabled = policy.keyboardEnabled,
+                        preFloats = preFloats,
+                        preBytes = preBytes,
+                        postFloats = floats,
+                        postBytes = bytes,
+                    )
                 }
             }
         })
@@ -93,9 +117,9 @@ object GearheadDrivingSignalHooks {
         method.isAccessible = true
         HookChains.hookMethod(xposed, method, object : MethodHook() {
             override fun afterHookedMethod(param: HookParam) {
-                if (!signalActive()) return
                 val value = param.result as? Int ?: return
-                if (value != 0) {
+                val enabled = signalActive()
+                if (enabled && value != 0) {
                     ModuleLog.gearhead(
                         "GH-SENSOR-011",
                         "CarUxRestrictions.getActiveRestrictions() $value -> 0",
@@ -103,46 +127,29 @@ object GearheadDrivingSignalHooks {
                     )
                     param.result = 0
                 }
+                GearheadSensorDiagnostic.recordConsumer(
+                    "CarUxRestrictions.getActiveRestrictions",
+                    "enabled=$enabled orig=$value out=${param.result}",
+                )
             }
         })
         ModuleLog.gearhead("GH-SENSOR-011", "hooked CarUxRestrictions.getActiveRestrictions", always = true)
         return 1
     }
 
-    private fun clearDrivingStatusBytes(event: Any?) {
-        event ?: return
-        val bytes = runCatching { Reflect.getObjectField(event, "e") as? ByteArray }.getOrNull()
-            ?: return
-        if (bytes.isEmpty()) return
-        val original = bytes[0].toInt() and 0xff
-        if (original == 0) return
-        val kbdLocked = (original and 0x02) != 0
-        val cfgLocked = (original and 0x08) != 0
-        bytes[0] = 0
-        ModuleLog.gearhead(
-            "GH-SENSOR-011",
-            "orig=0x${original.toString(16)} cleared=0x0 kbdBit=$kbdLocked cfgBit=$cfgLocked via=CarSensorEvent",
-            always = true,
-        )
+    private fun extractBytes(event: Any?): ByteArray? {
+        event ?: return null
+        return runCatching { Reflect.getObjectField(event, "e") as? ByteArray }.getOrNull()
     }
 
-    private fun zeroSpeedFloats(event: Any?) {
-        event ?: return
-        // CarSensorEvent float payload field is also named "e" on some builds for bytes;
-        // speed uses float array — try common field names without version tables.
-        for (fieldName in listOf("f", "d", "c", "b")) {
+    private fun extractFloats(event: Any?): FloatArray? {
+        event ?: return null
+        for (fieldName in listOf("d", "f", "c", "b")) {
             val floats = runCatching {
                 Reflect.getObjectField(event, fieldName) as? FloatArray
-            }.getOrNull() ?: continue
-            if (floats.isNotEmpty() && floats[0] != 0f) {
-                ModuleLog.gearhead(
-                    "GH-SENSOR-002",
-                    "CarSensorEvent speed ${floats[0]} -> 0 via=field.$fieldName",
-                    always = true,
-                )
-                floats[0] = 0f
-                return
-            }
+            }.getOrNull()
+            if (floats != null) return floats
         }
+        return null
     }
 }

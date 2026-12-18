@@ -27,6 +27,7 @@ object GearheadSignatureDiscovery {
     private const val TAG_LOC_EXTRA_BOOL = "loc_extra_bool"
     private const val TAG_FUSED_PARKING_LD = "fused_parking_ld"
     private const val TAG_PARKED_APP_STOP = "parked_app_stop"
+    private const val TAG_BASE_SPEED_UPDATE = "base_speed_update"
     private const val TAG_PARKED_ONLY_RESTRICTED = "parked_only_restricted"
     /** Dex window for log tags that sit far from L…; descriptors (video / fused / ParkedAppMgr). */
     private const val WIDE_NEEDLE_WINDOW = 65536
@@ -73,6 +74,8 @@ object GearheadSignatureDiscovery {
         val fusedParkingLiveDataClass: Class<*>? = null,
         /** ParkedAppMgr stop observer (void(Object)) — replaced with no-op when enabled. */
         val parkedAppStopMethod: Method? = null,
+        /** GH.BaseSpeedProvider speed-to-parking update void(Float, long) — normalizes speed to 0f. */
+        val baseSpeedUpdateMethod: Method? = null,
         val assistantKeyboardEnabled: Method? = null,
         val carUiTouchscreen: Method? = null,
         val carUiTouchpad: Method? = null,
@@ -118,6 +121,7 @@ object GearheadSignatureDiscovery {
             parkingEnumClass?.let { members += DiscoveryCache.classRef(it, TAG_PARK_ENUM) }
             fusedParkingLiveDataClass?.let { members += DiscoveryCache.classRef(it, TAG_FUSED_PARKING_LD) }
             parkedAppStopMethod?.let { members += DiscoveryCache.methodRef(it, TAG_PARKED_APP_STOP) }
+            baseSpeedUpdateMethod?.let { members += DiscoveryCache.methodRef(it, TAG_BASE_SPEED_UPDATE) }
             assistantKeyboardEnabled?.let { members += DiscoveryCache.methodRef(it, TAG_ASSIST_KBD) }
             carUiTouchscreen?.let { members += DiscoveryCache.methodRef(it, TAG_CAR_UI_A) }
             carUiTouchpad?.let { members += DiscoveryCache.methodRef(it, TAG_CAR_UI_B) }
@@ -285,6 +289,7 @@ object GearheadSignatureDiscovery {
         var locationExtraBools = base.locationExtraBools
         var fusedParkingLd = base.fusedParkingLiveDataClass
         var parkedAppStop = base.parkedAppStopMethod
+        var baseSpeedUpdate = base.baseSpeedUpdateMethod
         var carAppBlocked = base.carAppKeyboardBlocked
         var carAppConstraints = base.carAppConstraintsClass
         var carAppHostBlocked = base.carAppHostKeyboardBlocked
@@ -336,6 +341,13 @@ object GearheadSignatureDiscovery {
         if (parkedAppStop == null || !isValidParkedAppStopMethod(parkedAppStop!!)) {
             parkedAppStop = resolveParkedAppStopMethod(ctx.classLoader, apkPath)
         }
+        if (baseSpeedUpdate == null || !isValidBaseSpeedUpdateMethod(baseSpeedUpdate!!)) {
+            baseSpeedUpdate = resolveBaseSpeedUpdateMethod(
+                ctx.classLoader,
+                apkPath,
+                locationC?.declaringClass,
+            )
+        }
 
         if (parkedOnlyRestricted == null) {
             parkedOnlyRestricted = resolveParkedOnlyRestricted(ctx.classLoader, apkPath)
@@ -380,6 +392,7 @@ object GearheadSignatureDiscovery {
             parkingEnum != base.parkingEnumClass ||
             fusedParkingLd != base.fusedParkingLiveDataClass ||
             parkedAppStop != base.parkedAppStopMethod ||
+            baseSpeedUpdate != base.baseSpeedUpdateMethod ||
             carAppBlocked != base.carAppKeyboardBlocked ||
             carAppConstraints != base.carAppConstraintsClass ||
             carAppHostBlocked != base.carAppHostKeyboardBlocked ||
@@ -395,7 +408,7 @@ object GearheadSignatureDiscovery {
                 "driving-gate enrich locQ=${locationQ != null} locS=${locationS != null} " +
                     "locC=${locationC != null} locR=${locationR != null} " +
                     "locExtra=${locationExtraBools.size} fusedLd=${fusedParkingLd != null} " +
-                    "parkedAppStop=${parkedAppStop != null} " +
+                    "parkedAppStop=${parkedAppStop != null} baseSpeed=${baseSpeedUpdate != null} " +
                     "carAppBlocked=${carAppBlocked != null} carAppHost=${carAppHostBlocked != null} " +
                     "parkedOnly=${parkedOnlyRestricted != null} " +
                     "kbdForceDisabled=${keyboardForceDisabled != null} " +
@@ -416,6 +429,7 @@ object GearheadSignatureDiscovery {
             parkingEnumClass = parkingEnum,
             fusedParkingLiveDataClass = fusedParkingLd,
             parkedAppStopMethod = parkedAppStop,
+            baseSpeedUpdateMethod = baseSpeedUpdate,
             carAppKeyboardBlocked = carAppBlocked,
             carAppConstraintsClass = carAppConstraints,
             carAppHostKeyboardBlocked = carAppHostBlocked,
@@ -895,6 +909,90 @@ object GearheadSignatureDiscovery {
         return null
     }
 
+    private fun isValidBaseSpeedUpdateMethod(method: Method): Boolean {
+        if (Modifier.isStatic(method.modifiers) || Modifier.isAbstract(method.modifiers)) return false
+        if (method.returnType != Void.TYPE || method.parameterCount != 2) return false
+        val p = method.parameterTypes
+        return p[0] == java.lang.Float::class.java && p[1] == Long::class.javaPrimitiveType
+    }
+
+    /**
+     * GH.BaseSpeedProvider speed-to-parking update method: void(java.lang.Float, long).
+     * Shared parent of WheelSpeedProvider, CarLocationProvider (rawId=10), and FusedLocationProvider.
+     * Prefers walking already-discovered LocationManager's field graph (instant, zero R8 names),
+     * falling back to stable log-tag DEX anchors.
+     */
+    private fun resolveBaseSpeedUpdateMethod(
+        classLoader: ClassLoader,
+        apkPath: String?,
+        locationManagerClass: Class<*>?,
+    ): Method? {
+        val inspected = linkedSetOf<Class<*>>()
+        fun inspectHierarchy(start: Class<*>?): Method? {
+            var cur = start
+            while (cur != null && cur != Any::class.java) {
+                if (inspected.add(cur)) {
+                    val hit = baseSpeedMethodFromClass(cur)
+                    if (hit != null) return hit
+                }
+                cur = cur.superclass
+            }
+            return null
+        }
+
+        locationManagerClass?.declaredFields?.forEach { field ->
+            val type = field.type
+            if (type.isPrimitive || type == Any::class.java || type.name.startsWith("java.")) return@forEach
+            inspectHierarchy(type)?.let { hit ->
+                ModuleLog.gearhead(
+                    "GH-DRIVE-010",
+                    "BaseSpeedProvider via LocationManager field ${hit.declaringClass.name}.${hit.name}(Float, long)",
+                    always = true,
+                )
+                return hit
+            }
+        }
+
+        val candidates = linkedSetOf<String>()
+        apkPath?.let {
+            candidates += findDexClassNamesNearNeedle(it, "GH.BaseSpeedProvider", null, WIDE_NEEDLE_WINDOW)
+            candidates += findDexClassNamesNearNeedle(it, "GH.WheelSpeedProvider", null, WIDE_NEEDLE_WINDOW)
+            candidates += findDexClassNamesNearNeedle(it, "GH.CarLocationProvider", null, WIDE_NEEDLE_WINDOW)
+            candidates += findDexClassNamesNearNeedle(it, "GH.FusedLocationProvide", null, WIDE_NEEDLE_WINDOW)
+        }
+        for (name in candidates) {
+            val clazz = loadObfuscatedClass(classLoader, name) ?: continue
+            inspectHierarchy(clazz)?.let { hit ->
+                ModuleLog.gearhead(
+                    "GH-DRIVE-010",
+                    "BaseSpeedProvider via anchor ${hit.declaringClass.name}.${hit.name}(Float, long)",
+                    always = true,
+                )
+                return hit
+            }
+        }
+        return null
+    }
+
+    private fun baseSpeedMethodFromClass(clazz: Class<*>): Method? {
+        if (clazz.isInterface || clazz.name.contains('$')) return null
+        val speedUpdate = clazz.declaredMethods.firstOrNull { isValidBaseSpeedUpdateMethod(it) }
+            ?: return null
+        // Confirm BaseSpeedProvider shape: abstract class with 0-arg Float getter & parking-enum getter.
+        val hasFloatGetter = clazz.declaredMethods.any {
+            !Modifier.isStatic(it.modifiers) &&
+                it.parameterCount == 0 &&
+                it.returnType == java.lang.Float::class.java
+        }
+        val hasParkingGetter = clazz.declaredMethods.any {
+            !Modifier.isStatic(it.modifiers) &&
+                it.parameterCount == 0 &&
+                it.returnType.isEnum &&
+                isParkingEnum(it.returnType)
+        }
+        return if (hasFloatGetter && hasParkingGetter) speedUpdate else null
+    }
+
     /**
      * Phenotype flag that makes AppDecor OR type-11 bit 2 back on after sensor spoof
      * (`ContentBrowse__keyboard_force_disabled` / acma.e on AA 17.4).
@@ -1274,6 +1372,7 @@ object GearheadSignatureDiscovery {
             parkingEnumClass = clazz(TAG_PARK_ENUM),
             fusedParkingLiveDataClass = clazz(TAG_FUSED_PARKING_LD),
             parkedAppStopMethod = method(TAG_PARKED_APP_STOP),
+            baseSpeedUpdateMethod = method(TAG_BASE_SPEED_UPDATE),
             assistantKeyboardEnabled = method(TAG_ASSIST_KBD),
             carUiTouchscreen = method(TAG_CAR_UI_A),
             carUiTouchpad = method(TAG_CAR_UI_B),

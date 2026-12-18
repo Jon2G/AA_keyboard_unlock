@@ -84,6 +84,7 @@ object GearheadHooks {
                 GearheadSignatureDiscovery.discover(ctx)
             }
             profiler.cacheResult = if (targets.fromCache) "HIT" else "MISS"
+            GearheadSensorDiagnostic.beginInstall(ctx.processName)
             profiler.phase("hooks_install") {
                 // Stable FQCN path first (survives R8 renames of qqe/lhs-shaped callbacks).
                 GearheadDrivingSignalHooks.install(ctx, xposed)
@@ -91,6 +92,7 @@ object GearheadHooks {
                 hookKeyboardForceDisabled(ctx)
                 hookLocationManager(ctx)
                 hookLocationExtraBools(ctx)
+                hookBaseSpeedProvider(ctx)
                 hookFusedParkingLiveData(ctx)
                 hookParkedAppStop(ctx)
                 hookInputMethodFragment(ctx)
@@ -101,6 +103,15 @@ object GearheadHooks {
                 hookMapsNativeSearchKeyboard(ctx)
                 hookGearheadImeRequestReceiver(ctx)
             }
+            GearheadSensorDiagnostic.markInstall(
+                ctx.processName,
+                "sensorCbs=${targets.sensorCallbacks.joinToString(",") { "${it.declaringClass.simpleName}.${it.name}" }} " +
+                    "baseSpeed=${targets.baseSpeedUpdateMethod?.declaringClass?.simpleName}.${targets.baseSpeedUpdateMethod?.name} " +
+                    "locC=${targets.locationParkingState?.declaringClass?.simpleName}.${targets.locationParkingState?.name} " +
+                    "fusedLd=${targets.fusedParkingLiveDataClass?.simpleName} " +
+                    "parkedStop=${targets.parkedAppStopMethod?.declaringClass?.simpleName}.${targets.parkedAppStopMethod?.name} " +
+                    "parkedOnly=${targets.parkedOnlyRestricted?.declaringClass?.simpleName}.${targets.parkedOnlyRestricted?.name}",
+            )
             ModuleLog.gearhead(
                 "GH-INSTALL",
                 "hooks installed for ${ctx.packageName} discoveryCache=${targets.fromCache}",
@@ -113,44 +124,55 @@ object GearheadHooks {
 
     private val sensorSpoofHook = object : MethodHook() {
         override fun beforeHookedMethod(param: HookParam) {
-            if (!ModulePrefs.isEnabled()) return
             val args = param.args ?: return
             if (args.size < 4) return
 
             val sensorType = args[0] as? Int ?: return
-            val floats = args[2] as? FloatArray ?: return
-            val bytes = args[3] as? ByteArray ?: return
+            val floats = args[2] as? FloatArray
+            val bytes = args[3] as? ByteArray
 
-            when (sensorType) {
-                SENSOR_TYPE_CAR_SPEED -> {
-                    if (floats.isNotEmpty() && floats[0] != 0f) {
-                        val orig = floats[0]
-                        floats[0] = 0f
-                        ModuleLog.gearhead(
-                            "GH-SENSOR-002",
-                            "speed $orig -> 0 via=${param.method.declaringClass.simpleName}",
-                            always = true,
-                        )
-                    }
+            val diagActive = GearheadSensorDiagnostic.isActive()
+            val preFloats = if (diagActive) floats?.copyOf() else null
+            val preBytes = if (diagActive) bytes?.copyOf() else null
+            val policy = GearheadSensorNormalizer.Policy.fromPrefs()
+            val result = GearheadSensorNormalizer.normalize(sensorType, floats, bytes, policy)
+
+            if (result.mutated) {
+                val eventId = when (sensorType) {
+                    GearheadSensorNormalizer.SENSOR_TYPE_CAR_SPEED -> "GH-SENSOR-002"
+                    GearheadSensorNormalizer.SENSOR_TYPE_PARKING_BRAKE -> "GH-SENSOR-006"
+                    GearheadSensorNormalizer.SENSOR_TYPE_GEAR -> "GH-SENSOR-007"
+                    GearheadSensorNormalizer.SENSOR_TYPE_DRIVING_STATUS -> "GH-SENSOR-011"
+                    else -> "GH-SENSOR"
                 }
-                SENSOR_TYPE_DRIVING_STATUS -> {
-                    if (bytes.isNotEmpty()) {
-                        val original = bytes[0].toInt() and 0xff
-                        val kbdLocked = (original and 0x02) != 0
-                        val cfgLocked = (original and 0x08) != 0
-                        if (original != 0) {
-                            bytes[0] = 0
-                        }
-                        // Always-on type 11 visibility (probe cannot see this sensor).
-                        ModuleLog.gearhead(
-                            "GH-SENSOR-011",
-                            "orig=0x${original.toString(16)} cleared=0x0 " +
-                                "kbdBit=$kbdLocked cfgBit=$cfgLocked " +
-                                "via=${param.method.declaringClass.simpleName}",
-                            always = true,
-                        )
-                    }
-                }
+                ModuleLog.gearhead(
+                    eventId,
+                    "${result.detail} via=${param.method.declaringClass.simpleName}",
+                    always = true,
+                )
+            } else if (policy.keyboardEnabled && sensorType == SENSOR_TYPE_DRIVING_STATUS && bytes != null && bytes.isNotEmpty()) {
+                val original = bytes[0].toInt() and 0xff
+                val kbdLocked = (original and GearheadSensorNormalizer.BIT_NO_KEYBOARD_INPUT) != 0
+                val cfgLocked = (original and GearheadSensorNormalizer.BIT_NO_CONFIG) != 0
+                ModuleLog.gearhead(
+                    "GH-SENSOR-011",
+                    "orig=0x${original.toString(16)} cleared=0x${original.toString(16)} " +
+                        "kbdBit=$kbdLocked cfgBit=$cfgLocked " +
+                        "via=${param.method.declaringClass.simpleName}",
+                    always = true,
+                )
+            }
+
+            if (diagActive) {
+                GearheadSensorDiagnostic.recordCallbackEvent(
+                    via = "cb:${param.method.declaringClass.simpleName}.${param.method.name}",
+                    rawId = sensorType,
+                    moduleEnabled = policy.keyboardEnabled,
+                    preFloats = preFloats,
+                    preBytes = preBytes,
+                    postFloats = floats,
+                    postBytes = bytes,
+                )
             }
         }
     }
@@ -216,7 +238,7 @@ object GearheadHooks {
             runCatching {
                 HookChains.hookMethod(xposed, r, object : MethodHook() {
                     override fun afterHookedMethod(param: HookParam) {
-                        if (!ModulePrefs.isEnabled()) return
+                        if (!ModulePrefs.isEnabled() || !ModulePrefs.isUnlockLauncherParkedAppsEnabled()) return
                         if (param.result != true) {
                             debug("loc.r() forced true (was ${param.result})")
                             param.result = true
@@ -257,7 +279,7 @@ object GearheadHooks {
             runCatching {
                 HookChains.hookMethod(xposed, method, object : MethodHook() {
                     override fun afterHookedMethod(param: HookParam) {
-                        if (!ModulePrefs.isEnabled()) return
+                        if (!ModulePrefs.isEnabled() || !ModulePrefs.isUnlockVideoParkedOnlyEnabled()) return
                         if (param.result != true) {
                             debug(
                                 "loc.extra ${method.declaringClass.simpleName}." +
@@ -278,8 +300,38 @@ object GearheadHooks {
     }
 
     /**
-     * GH.FusedParkingLD LiveData getValue — force Boolean.TRUE so YouTube's
-     * fused∧video AND succeeds without pinning gear ordinals.
+     * GH.BaseSpeedProvider void(Float, long): normalizes speed input to 0f for Gearhead's
+     * internal speed-to-parking state machine (covering HU wheel speed, HU car location rawId=10,
+     * and phone FusedLocationProvider) without touching raw Location objects used by Maps nav.
+     */
+    private fun hookBaseSpeedProvider(@Suppress("UNUSED_PARAMETER") ctx: HookContext) {
+        val method = targets.baseSpeedUpdateMethod
+        if (method == null) {
+            log("WARN no discovered baseSpeedUpdateMethod (graceful degrade)")
+            return
+        }
+        runCatching {
+            method.isAccessible = true
+            HookChains.hookMethod(xposed, method, object : MethodHook() {
+                override fun beforeHookedMethod(param: HookParam) {
+                    val active = ModulePrefs.isAnyParkedCompositeEnabled()
+                    val orig = param.args.getOrNull(0) as? Float
+                    if (active && orig != null && orig != 0f) {
+                        param.args[0] = 0f
+                    }
+                    GearheadSensorDiagnostic.recordConsumer(
+                        "BaseSpeedProvider.update",
+                        "enabled=$active orig=$orig out=${param.args.getOrNull(0)}",
+                    )
+                }
+            })
+            log("Hooked BaseSpeedProvider ${method.declaringClass.name}.${method.name}(Float, long)")
+        }.onFailure { log("Failed BaseSpeedProvider: ${it.message}") }
+    }
+
+    /**
+     * GH.FusedParkingLD LiveData getValue + setValue/postValue — force Boolean.TRUE so
+     * parked-only launcher tiles and YouTube's fused∧video AND succeed without cold-start latch.
      */
     private fun hookFusedParkingLiveData(@Suppress("UNUSED_PARAMETER") ctx: HookContext) {
         val fusedClass = targets.fusedParkingLiveDataClass
@@ -304,28 +356,69 @@ object GearheadHooks {
             ?: getValueCandidates.firstOrNull()
         if (getValue == null) {
             log("WARN fusedParkingLD ${fusedClass.name} has no Object getValue/e()")
-            return
-        }
-        runCatching {
-            getValue.isAccessible = true
-            HookChains.hookMethod(xposed, getValue, object : MethodHook() {
-                override fun afterHookedMethod(param: HookParam) {
-                    if (!ModulePrefs.isEnabled()) return
-                    val self = param.thisObject ?: return
-                    if (!fusedClass.isInstance(self)) return
-                    if (param.result != true) {
-                        debug(
-                            "fusedParking ${fusedClass.simpleName}.${getValue.name}() " +
-                                "forced true (was ${param.result})",
+        } else {
+            runCatching {
+                getValue.isAccessible = true
+                HookChains.hookMethod(xposed, getValue, object : MethodHook() {
+                    override fun afterHookedMethod(param: HookParam) {
+                        val self = param.thisObject ?: return
+                        if (!fusedClass.isInstance(self)) return
+                        val orig = param.result
+                        val active = ModulePrefs.isAnyParkedCompositeEnabled()
+                        if (active && orig != true) {
+                            debug(
+                                "fusedParking ${fusedClass.simpleName}.${getValue.name}() " +
+                                    "forced true (was $orig)",
+                            )
+                            param.result = java.lang.Boolean.TRUE
+                        }
+                        GearheadSensorDiagnostic.recordConsumer(
+                            "FusedParkingLD.${getValue.name}",
+                            "enabled=$active orig=$orig out=${param.result}",
                         )
-                        param.result = java.lang.Boolean.TRUE
                     }
-                }
-            })
-            log(
-                "Hooked fused parking LiveData ${fusedClass.name}.${getValue.name}()",
-            )
-        }.onFailure { log("Failed fusedParkingLD: ${it.message}") }
+                })
+                log(
+                    "Hooked fused parking LiveData ${fusedClass.name}.${getValue.name}()",
+                )
+            }.onFailure { log("Failed fusedParkingLD getValue: ${it.message}") }
+        }
+
+        // Also normalize LiveData push emissions (setValue / postValue / void(Object)) on fusedClass
+        // superclasses so cold-start/observer pushes never latch false when parked composite is active.
+        val pushMethods = generateSequence(fusedClass.superclass) { it.superclass }
+            .takeWhile { it != Any::class.java }
+            .flatMap { it.declaredMethods.asSequence() }
+            .filter {
+                !Modifier.isStatic(it.modifiers) &&
+                    !Modifier.isAbstract(it.modifiers) &&
+                    it.parameterCount == 1 &&
+                    it.parameterTypes[0] == Any::class.java &&
+                    it.returnType == Void.TYPE
+            }
+            .toList()
+        for (push in pushMethods) {
+            runCatching {
+                push.isAccessible = true
+                HookChains.hookMethod(xposed, push, object : MethodHook() {
+                    override fun beforeHookedMethod(param: HookParam) {
+                        val self = param.thisObject ?: return
+                        if (!fusedClass.isInstance(self)) return
+                        val orig = param.args.getOrNull(0)
+                        if (orig !is Boolean) return
+                        val active = ModulePrefs.isAnyParkedCompositeEnabled()
+                        if (active && !orig) {
+                            param.args[0] = java.lang.Boolean.TRUE
+                        }
+                        GearheadSensorDiagnostic.recordConsumer(
+                            "FusedParkingLD.push.${push.name}",
+                            "enabled=$active orig=$orig out=${param.args.getOrNull(0)}",
+                        )
+                    }
+                })
+                log("Hooked fused parking LiveData push ${push.declaringClass.name}.${push.name}(Object)")
+            }.onFailure { log("Failed fusedParkingLD push ${push.name}: ${it.message}") }
+        }
     }
 
     /** No-op ParkedAppMgr stop observer so isParkedOnly native apps stay open. */
@@ -341,7 +434,12 @@ object GearheadHooks {
                 method,
                 object : MethodReplacement() {
                     override fun replaceHookedMethod(param: HookParam): Any? {
-                        if (!ModulePrefs.isEnabled()) {
+                        val active = ModulePrefs.isAnyParkedCompositeEnabled()
+                        GearheadSensorDiagnostic.recordConsumer(
+                            "ParkedAppMgr.stop",
+                            "enabled=$active action=${if (active) "skipped" else "orig"}",
+                        )
+                        if (!active) {
                             return HookChains.invokeOriginal(xposed, param)
                         }
                         debug(
@@ -365,13 +463,18 @@ object GearheadHooks {
             runCatching {
                 HookChains.hookMethod(xposed, parking, object : MethodHook() {
                     override fun afterHookedMethod(param: HookParam) {
-                        if (!ModulePrefs.isEnabled()) return
-                        if (param.result != carParked) {
+                        val orig = param.result
+                        val active = ModulePrefs.isAnyParkedCompositeEnabled()
+                        if (active && orig != carParked) {
                             debug(
-                                "loc.parking ${parking.name}() forced CAR_PARKED (was ${param.result})",
+                                "loc.parking ${parking.name}() forced CAR_PARKED (was $orig)",
                             )
                             param.result = carParked
                         }
+                        GearheadSensorDiagnostic.recordConsumer(
+                            "LocationManager.parking",
+                            "enabled=$active orig=$orig out=${param.result}",
+                        )
                     }
                 })
                 log(
@@ -553,11 +656,16 @@ object GearheadHooks {
             runCatching {
                 HookChains.hookMethod(xposed, method, object : MethodHook() {
                     override fun afterHookedMethod(param: HookParam) {
-                        if (!ModulePrefs.isEnabled()) return
-                        if (param.result == true) {
+                        val orig = param.result
+                        val active = ModulePrefs.isAnyParkedCompositeEnabled()
+                        if (active && orig == true) {
                             debug("parkedOnly.b() forced false (was true)")
                             param.result = false
                         }
+                        GearheadSensorDiagnostic.recordConsumer(
+                            "ParkedOnlyGate.${method.name}",
+                            "enabled=$active orig=$orig out=${param.result}",
+                        )
                     }
                 })
                 log("Hooked parked-only gate (${method.declaringClass.name}.${method.name})")

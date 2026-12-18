@@ -4,6 +4,9 @@
 # Usage:
 #   ./scripts/set-module-prefs.sh enabled 1
 #   ./scripts/set-module-prefs.sh maps_behavioral_hooks 0
+#   ./scripts/set-module-prefs.sh unlock_launcher_parked_apps 1
+#   ./scripts/set-module-prefs.sh unlock_video_parked_only 1
+#   ./scripts/set-module-prefs.sh sensor_diagnostic 1
 #   ./scripts/set-module-prefs.sh maps_behavioral_hooks   # read current value
 set -euo pipefail
 
@@ -22,12 +25,15 @@ usage() {
 
 [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && usage 0
 
-KEY="${1:?key required: enabled | maps_behavioral_hooks}"
+KEY="${1:?key required: enabled | maps_behavioral_hooks | unlock_launcher_parked_apps | unlock_video_parked_only | sensor_diagnostic}"
 VALUE="${2:-}"
 
 case "$KEY" in
   enabled) URI="$AUTHORITY/enabled" ;;
   maps_behavioral_hooks) URI="$AUTHORITY/maps_behavioral_hooks" ;;
+  unlock_launcher_parked_apps) URI="$AUTHORITY/unlock_launcher_parked_apps" ;;
+  unlock_video_parked_only) URI="$AUTHORITY/unlock_video_parked_only" ;;
+  sensor_diagnostic) URI="$AUTHORITY/sensor_diagnostic" ;;
   *) echo "Unknown key: $KEY" >&2; usage 2 ;;
 esac
 

@@ -3,7 +3,7 @@
 LSPosed module that unlocks the Android Auto on-screen keyboard while driving by spoofing stopped/parked vehicle state and bypassing keyboard restriction gates in Android Auto and Google Maps.
 
 **Package:** `com.jon2g.aa_keyboard_unlock`  
-**Tested with:** Android Auto **18.0.164204** (+ 17.4) + Google Maps **26.42** (+ 26.31 / 26.33)
+**Tested with:** Android Auto **18.3.665004** (+ 18.0 / 17.4) + Google Maps **26.51** (+ 26.42 / 26.33 / 26.31)
 
 ## What it unlocks
 
@@ -122,8 +122,8 @@ Validation checklist: [docs/dhu_validation.md](docs/dhu_validation.md)
 | Component | Version |
 |-----------|---------|
 | Android Auto | 18.3.665004 (also 18.1, 18.0, 17.4, 17.3, 17.1 in earlier releases) |
-| Google Maps | 26.42, 26.33, 26.31 (26.30 on 2.1.x) |
-| Module | 2.5.0 |
+| Google Maps | 26.51, 26.42, 26.33, 26.31 (26.30 on 2.1.x) |
+| Module | 2.6.0 |
 | LSPosed API | 102 (libxposed) |
 
 AA updates may change obfuscated class names. If hooks stop working after an AA update, re-run jadx against the new gearhead APK and update [docs/gearhead_hook_targets.md](docs/gearhead_hook_targets.md).
@@ -138,7 +138,7 @@ AA updates may change obfuscated class names. If hooks stop working after an AA 
 
 ## Safety disclaimer
 
-Disabling driving-distraction protections may be illegal in your jurisdiction and increases crash risk. This includes keyboard unlock **and** parked-only video (e.g. YouTube) while the vehicle is moving — watching video while driving is dangerous. Prefer passenger-only / parked use. This module defaults to **disabled**. You are solely responsible for how you use it — only use when safe and legal.
+Disabling driving-distraction protections may be illegal in your jurisdiction and increases crash risk. This includes keyboard unlock, launcher/parked-only app unlocks, **and** parked-only video (e.g. YouTube) while the vehicle is moving — watching video while driving is distracting and dangerous. Intended strictly for passenger or parked use; comply with all local traffic laws. Each restriction category (keyboard, launcher/parked-only apps, and parked-only video) has its own toggle in module Settings so you can disable any unlock independently at any time; the module itself is inactive until explicitly enabled and scoped in LSPosed Manager. You are solely responsible for how you use it — only use when safe and legal.
 
 ## Releases
 

@@ -6,6 +6,12 @@
     <string name="enable_summary">Spoofs stopped/parked vehicle state in Android Auto</string>
     <string name="maps_behavioral_title">Maps behavioral hooks</string>
     <string name="maps_behavioral_summary">On by default. Patches Maps search UiState / keyboard open path. Turn off only for gearhead-only proof (MAPS-PROOF-* logs; driving-signal ingress still runs).</string>
+    <string name="unlock_launcher_parked_apps_title">Launcher customization &amp; parked-only apps</string>
+    <string name="unlock_launcher_parked_apps_summary">Normalizes parked vehicle state (gear, parking brake, speed-to-parked, NO_CONFIG) for launcher Customize and parked-only apps (e.g. GameSnacks, Candy Crush). Takes effect on the next sensor packet; toggle off to restore stock restrictions.</string>
+    <string name="unlock_video_parked_only_title">Parked-only video (YouTube)</string>
+    <string name="unlock_video_parked_only_summary">Safety warning: watching video while driving is distracting and dangerous and may be illegal in your jurisdiction. Intended for passenger or parked use only; comply with local traffic laws. Clears NO_VIDEO and shares parked-composite normalization.</string>
+    <string name="sensor_diagnostic_title">Sensor ingress diagnostic (log-only)</string>
+    <string name="sensor_diagnostic_summary">Off by default (debug/logging builds only). Records raw numeric sensor IDs, pre/post values, and consumer states with location coordinates redacted. Makes no new spoofing changes.</string>
     <string name="debug_build_on">Verbose logging: ON (logging build — MAPS-DRIVE traces enabled)</string>
     <string name="debug_build_off">Verbose logging: OFF (release build — install the -log APK for traces)</string>
     <string name="scope_hint">Enable this module for Android Auto and Google Maps (all processes, including :car) in LSPosed Manager.</string>

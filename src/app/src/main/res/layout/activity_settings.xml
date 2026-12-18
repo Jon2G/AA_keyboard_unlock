@@ -68,6 +68,51 @@
                 android:text="@string/maps_behavioral_summary"
                 android:textAppearance="?attr/textAppearanceBodySmall" />
 
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switch_unlock_launcher_parked_apps"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/unlock_launcher_parked_apps_title" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="4dp"
+                android:paddingBottom="16dp"
+                android:text="@string/unlock_launcher_parked_apps_summary"
+                android:textAppearance="?attr/textAppearanceBodySmall" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switch_unlock_video_parked_only"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/unlock_video_parked_only_title" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="4dp"
+                android:paddingBottom="16dp"
+                android:text="@string/unlock_video_parked_only_summary"
+                android:textAppearance="?attr/textAppearanceBodySmall" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switch_sensor_diagnostic"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/sensor_diagnostic_title"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/text_sensor_diagnostic_summary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="4dp"
+                android:paddingBottom="16dp"
+                android:text="@string/sensor_diagnostic_summary"
+                android:textAppearance="?attr/textAppearanceBodySmall"
+                android:visibility="gone" />
+
             <TextView
                 android:id="@+id/text_debug_build"
                 android:layout_width="match_parent"
