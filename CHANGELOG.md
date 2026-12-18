@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-18
+
+Real-car head-unit video-app eligibility hook for YouTube / parked-only video (`#2`).
+
+### Added
+
+- **Head-unit video-app eligibility hook (`videoAppsSupported`, `DiscoveryCache` schema v36)** — discovers Gearhead's `static boolean *(CarInfo, CarUiInfo, boolean)` capability gate purely by stable GMS FQCN parameter types (zero obfuscated names) and returns `true` when the **Parked-only video (YouTube)** toggle is active. Allows video apps like YouTube to appear in both the Android Auto launcher and Customize launcher on real head units that report AA protocol `< 6` (where stock Gearhead previously allowed video apps only on DHU via the `devHU` allowlist).
+
 ## [2.6.0] - 2026-12-17
 
 Parked-composite normalization, `GH.BaseSpeedProvider` & `GH.FusedParkingLD` push hooks, independent per-category toggles with passenger/parked safety framing, and log-only sensor ingress diagnostic mode (`#4`, `#5`, `#3`, `#2`).

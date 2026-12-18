@@ -93,6 +93,7 @@ object GearheadHooks {
                 hookLocationManager(ctx)
                 hookLocationExtraBools(ctx)
                 hookBaseSpeedProvider(ctx)
+                hookVideoAppsSupported(ctx)
                 hookFusedParkingLiveData(ctx)
                 hookParkedAppStop(ctx)
                 hookInputMethodFragment(ctx)
@@ -107,6 +108,7 @@ object GearheadHooks {
                 ctx.processName,
                 "sensorCbs=${targets.sensorCallbacks.joinToString(",") { "${it.declaringClass.simpleName}.${it.name}" }} " +
                     "baseSpeed=${targets.baseSpeedUpdateMethod?.declaringClass?.simpleName}.${targets.baseSpeedUpdateMethod?.name} " +
+                    "videoSup=${targets.videoAppsSupportedMethod?.declaringClass?.simpleName}.${targets.videoAppsSupportedMethod?.name} " +
                     "locC=${targets.locationParkingState?.declaringClass?.simpleName}.${targets.locationParkingState?.name} " +
                     "fusedLd=${targets.fusedParkingLiveDataClass?.simpleName} " +
                     "parkedStop=${targets.parkedAppStopMethod?.declaringClass?.simpleName}.${targets.parkedAppStopMethod?.name} " +
@@ -327,6 +329,38 @@ object GearheadHooks {
             })
             log("Hooked BaseSpeedProvider ${method.declaringClass.name}.${method.name}(Float, long)")
         }.onFailure { log("Failed BaseSpeedProvider: ${it.message}") }
+    }
+
+    /**
+     * CAR.VALIDATOR / AA Settings head-unit video-app eligibility gate:
+     * `static boolean *(CarInfo, CarUiInfo, boolean)`.
+     * On real head units reporting AA protocol < 6 (non-PDK6), stock Gearhead hides video apps
+     * (YouTube) from both the AA launcher and Customize launcher even when parked, while DHU
+     * bypasses this check via devHU allowlist. Force true when video unlock is enabled.
+     */
+    private fun hookVideoAppsSupported(@Suppress("UNUSED_PARAMETER") ctx: HookContext) {
+        val method = targets.videoAppsSupportedMethod
+        if (method == null) {
+            log("WARN no discovered videoAppsSupportedMethod (graceful degrade)")
+            return
+        }
+        runCatching {
+            method.isAccessible = true
+            HookChains.hookMethod(xposed, method, object : MethodHook() {
+                override fun afterHookedMethod(param: HookParam) {
+                    val active = ModulePrefs.isEnabled() && ModulePrefs.isUnlockVideoParkedOnlyEnabled()
+                    val orig = param.result
+                    if (active && orig != true) {
+                        param.result = true
+                    }
+                    GearheadSensorDiagnostic.recordConsumer(
+                        "VideoAppsSupported",
+                        "enabled=$active orig=$orig out=${param.result}",
+                    )
+                }
+            })
+            log("Hooked videoAppsSupported ${method.declaringClass.name}.${method.name}(CarInfo, CarUiInfo, boolean)")
+        }.onFailure { log("Failed videoAppsSupported: ${it.message}") }
     }
 
     /**

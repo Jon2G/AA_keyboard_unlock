@@ -28,6 +28,7 @@ object GearheadSignatureDiscovery {
     private const val TAG_FUSED_PARKING_LD = "fused_parking_ld"
     private const val TAG_PARKED_APP_STOP = "parked_app_stop"
     private const val TAG_BASE_SPEED_UPDATE = "base_speed_update"
+    private const val TAG_VIDEO_APPS_SUPPORTED = "video_apps_supported"
     private const val TAG_PARKED_ONLY_RESTRICTED = "parked_only_restricted"
     /** Dex window for log tags that sit far from L…; descriptors (video / fused / ParkedAppMgr). */
     private const val WIDE_NEEDLE_WINDOW = 65536
@@ -76,6 +77,8 @@ object GearheadSignatureDiscovery {
         val parkedAppStopMethod: Method? = null,
         /** GH.BaseSpeedProvider speed-to-parking update void(Float, long) — normalizes speed to 0f. */
         val baseSpeedUpdateMethod: Method? = null,
+        /** CAR.VALIDATOR areVideoAppsSupported static boolean(CarInfo, CarUiInfo, boolean) (#2). */
+        val videoAppsSupportedMethod: Method? = null,
         val assistantKeyboardEnabled: Method? = null,
         val carUiTouchscreen: Method? = null,
         val carUiTouchpad: Method? = null,
@@ -122,6 +125,7 @@ object GearheadSignatureDiscovery {
             fusedParkingLiveDataClass?.let { members += DiscoveryCache.classRef(it, TAG_FUSED_PARKING_LD) }
             parkedAppStopMethod?.let { members += DiscoveryCache.methodRef(it, TAG_PARKED_APP_STOP) }
             baseSpeedUpdateMethod?.let { members += DiscoveryCache.methodRef(it, TAG_BASE_SPEED_UPDATE) }
+            videoAppsSupportedMethod?.let { members += DiscoveryCache.methodRef(it, TAG_VIDEO_APPS_SUPPORTED) }
             assistantKeyboardEnabled?.let { members += DiscoveryCache.methodRef(it, TAG_ASSIST_KBD) }
             carUiTouchscreen?.let { members += DiscoveryCache.methodRef(it, TAG_CAR_UI_A) }
             carUiTouchpad?.let { members += DiscoveryCache.methodRef(it, TAG_CAR_UI_B) }
@@ -290,6 +294,7 @@ object GearheadSignatureDiscovery {
         var fusedParkingLd = base.fusedParkingLiveDataClass
         var parkedAppStop = base.parkedAppStopMethod
         var baseSpeedUpdate = base.baseSpeedUpdateMethod
+        var videoAppsSupported = base.videoAppsSupportedMethod
         var carAppBlocked = base.carAppKeyboardBlocked
         var carAppConstraints = base.carAppConstraintsClass
         var carAppHostBlocked = base.carAppHostKeyboardBlocked
@@ -348,6 +353,9 @@ object GearheadSignatureDiscovery {
                 locationC?.declaringClass,
             )
         }
+        if (videoAppsSupported == null || !isVideoAppsSupportedMethod(videoAppsSupported!!)) {
+            videoAppsSupported = resolveVideoAppsSupportedMethod(ctx.classLoader, apkPath)
+        }
 
         if (parkedOnlyRestricted == null) {
             parkedOnlyRestricted = resolveParkedOnlyRestricted(ctx.classLoader, apkPath)
@@ -393,6 +401,7 @@ object GearheadSignatureDiscovery {
             fusedParkingLd != base.fusedParkingLiveDataClass ||
             parkedAppStop != base.parkedAppStopMethod ||
             baseSpeedUpdate != base.baseSpeedUpdateMethod ||
+            videoAppsSupported != base.videoAppsSupportedMethod ||
             carAppBlocked != base.carAppKeyboardBlocked ||
             carAppConstraints != base.carAppConstraintsClass ||
             carAppHostBlocked != base.carAppHostKeyboardBlocked ||
@@ -409,6 +418,7 @@ object GearheadSignatureDiscovery {
                     "locC=${locationC != null} locR=${locationR != null} " +
                     "locExtra=${locationExtraBools.size} fusedLd=${fusedParkingLd != null} " +
                     "parkedAppStop=${parkedAppStop != null} baseSpeed=${baseSpeedUpdate != null} " +
+                    "videoSup=${videoAppsSupported != null} " +
                     "carAppBlocked=${carAppBlocked != null} carAppHost=${carAppHostBlocked != null} " +
                     "parkedOnly=${parkedOnlyRestricted != null} " +
                     "kbdForceDisabled=${keyboardForceDisabled != null} " +
@@ -430,6 +440,7 @@ object GearheadSignatureDiscovery {
             fusedParkingLiveDataClass = fusedParkingLd,
             parkedAppStopMethod = parkedAppStop,
             baseSpeedUpdateMethod = baseSpeedUpdate,
+            videoAppsSupportedMethod = videoAppsSupported,
             carAppKeyboardBlocked = carAppBlocked,
             carAppConstraintsClass = carAppConstraints,
             carAppHostKeyboardBlocked = carAppHostBlocked,
@@ -993,6 +1004,78 @@ object GearheadSignatureDiscovery {
         return if (hasFloatGetter && hasParkingGetter) speedUpdate else null
     }
 
+    private fun isVideoAppsSupportedMethod(method: Method): Boolean {
+        if (!Modifier.isStatic(method.modifiers) || Modifier.isAbstract(method.modifiers)) return false
+        if (method.returnType != Boolean::class.javaPrimitiveType || method.parameterCount != 3) {
+            return false
+        }
+        val p = method.parameterTypes
+        return p[0].name == "com.google.android.gms.car.CarInfo" &&
+            p[1].name == "com.google.android.gms.car.CarUiInfo" &&
+            p[2] == Boolean::class.javaPrimitiveType
+    }
+
+    /**
+     * Resolves Gearhead's head-unit video-app eligibility gate:
+     * `static boolean *(CarInfo, CarUiInfo, boolean)` (called by CAR.VALIDATOR and AA Settings).
+     * Purely public GMS FQCN signature — zero obfuscated names or version checks.
+     */
+    private fun resolveVideoAppsSupportedMethod(
+        classLoader: ClassLoader,
+        apkPath: String?,
+    ): Method? {
+        val candidates = linkedSetOf<String>()
+        apkPath?.let {
+            candidates += findDexClassNamesNearNeedle(
+                it,
+                "areVideoAppsSupported: %s, devHU: %s, pdkBypass: %s",
+                null,
+                WIDE_NEEDLE_WINDOW,
+            )
+            candidates += findDexClassNamesNearNeedle(
+                it,
+                "Failed to fetch CarUiInfo for parked video check",
+                null,
+                WIDE_NEEDLE_WINDOW,
+            )
+        }
+        for (name in candidates) {
+            val clazz = loadObfuscatedClass(classLoader, name) ?: continue
+            val hit = clazz.declaredMethods.firstOrNull { isVideoAppsSupportedMethod(it) }
+            if (hit != null) {
+                ModuleLog.gearhead(
+                    "GH-DRIVE-010",
+                    "videoAppsSupported via anchor ${hit.declaringClass.name}.${hit.name}(CarInfo, CarUiInfo, boolean)",
+                    always = true,
+                )
+                return hit
+            }
+        }
+        if (apkPath == null) return null
+        val dexFiles = collectDexFiles(classLoader, listOf(apkPath), null)
+        val seen = linkedSetOf<String>()
+        for ((_, dex) in dexFiles) {
+            runCatching {
+                val entries = dex.entries()
+                while (entries.hasMoreElements()) {
+                    val name = normalizeDexClassName(entries.nextElement())
+                    if (!isObfuscatedGearheadClass(name) || !seen.add(name)) continue
+                    val clazz = loadObfuscatedClass(classLoader, name) ?: continue
+                    val hit = clazz.declaredMethods.firstOrNull { isVideoAppsSupportedMethod(it) }
+                    if (hit != null) {
+                        ModuleLog.gearhead(
+                            "GH-DRIVE-010",
+                            "videoAppsSupported via shape ${hit.declaringClass.name}.${hit.name}(CarInfo, CarUiInfo, boolean)",
+                            always = true,
+                        )
+                        return hit
+                    }
+                }
+            }
+        }
+        return null
+    }
+
     /**
      * Phenotype flag that makes AppDecor OR type-11 bit 2 back on after sensor spoof
      * (`ContentBrowse__keyboard_force_disabled` / acma.e on AA 17.4).
@@ -1373,6 +1456,7 @@ object GearheadSignatureDiscovery {
             fusedParkingLiveDataClass = clazz(TAG_FUSED_PARKING_LD),
             parkedAppStopMethod = method(TAG_PARKED_APP_STOP),
             baseSpeedUpdateMethod = method(TAG_BASE_SPEED_UPDATE),
+            videoAppsSupportedMethod = method(TAG_VIDEO_APPS_SUPPORTED),
             assistantKeyboardEnabled = method(TAG_ASSIST_KBD),
             carUiTouchscreen = method(TAG_CAR_UI_A),
             carUiTouchpad = method(TAG_CAR_UI_B),
@@ -1462,6 +1546,7 @@ object GearheadSignatureDiscovery {
         var carAppHostBlocked: Method? = null
         var searchHint: Method? = null
         var kbdCallback: Class<*>? = null
+        var videoAppsSupported: Method? = null
 
         val seen = mutableSetOf<String>()
         var loaded = 0
@@ -1578,6 +1663,9 @@ object GearheadSignatureDiscovery {
                         }
                         if (kbdRestrictUpdate == null && isKeyboardRestrictionUpdate(method)) {
                             kbdRestrictUpdate = method
+                        }
+                        if (videoAppsSupported == null && isVideoAppsSupportedMethod(method)) {
+                            videoAppsSupported = method
                         }
                     }
 
@@ -1701,6 +1789,7 @@ object GearheadSignatureDiscovery {
             locationSpeed = locationF,
             locationConfigAllowed = locationR,
             parkingEnumClass = parkingEnum,
+            videoAppsSupportedMethod = videoAppsSupported,
             assistantKeyboardEnabled = assistKbd,
             carUiTouchscreen = carUiA,
             carUiTouchpad = carUiB,

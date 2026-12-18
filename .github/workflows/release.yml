@@ -140,10 +140,11 @@ jobs:
 
           ### First launch after install
 
-          Gearhead and Maps run a one-time background discovery scan per app version (cache schema v35). Wait ~10–30s after first open; subsequent launches use the warm cache.
+          Gearhead and Maps run a one-time background discovery scan per app version (cache schema v36). Wait ~10–30s after first open; subsequent launches use the warm cache.
 
-          ### Highlights (v2.6.0)
+          ### Highlights (v2.7.0)
 
+          - Head-unit video-app eligibility hook (\`CarInfo, CarUiInfo, boolean\`) so YouTube / video apps appear in both the Android Auto launcher and Customize launcher on real head units (not just DHU)
           - Version-agnostic parked-composite normalizer (\`rawId=2\` speed, \`rawId=6\` parking brake, \`rawId=7\` gear, selective \`rawId=11\` driving-status bitmask) leaving \`rawId=10\` GPS untouched for Maps navigation
           - \`GH.BaseSpeedProvider\` + \`GH.FusedParkingLD\` LiveData push normalization (cold-start & moving-location safe)
           - Independent Settings toggles for keyboard, launcher/parked-only apps, and parked-only video
