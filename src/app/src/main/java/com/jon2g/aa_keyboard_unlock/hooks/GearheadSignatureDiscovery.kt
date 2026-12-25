@@ -6,6 +6,9 @@ import android.view.inputmethod.EditorInfo
 import com.jon2g.aa_keyboard_unlock.ModuleLog
 import com.jon2g.aa_keyboard_unlock.xposed.HookContext
 import com.jon2g.aa_keyboard_unlock.xposed.Reflect
+import com.jon2g.aa_keyboard_unlock.xposed.declaredConstructorsOrEmpty
+import com.jon2g.aa_keyboard_unlock.xposed.declaredFieldsOrEmpty
+import com.jon2g.aa_keyboard_unlock.xposed.declaredMethodsOrEmpty
 import dalvik.system.DexFile
 import java.io.File
 import java.lang.reflect.Constructor
@@ -557,7 +560,7 @@ object GearheadSignatureDiscovery {
         val clazz = loadObfuscatedClass(classLoader, className) ?: return null
         if (clazz.isInterface || Modifier.isAbstract(clazz.modifiers)) return null
         // Parking getter was `c()` on 17.4; AA 18.x may keep `c()` or rename — match by shape.
-        val parkingGetter = clazz.declaredMethods.firstOrNull {
+        val parkingGetter = clazz.declaredMethodsOrEmpty().firstOrNull {
             it.parameterCount == 0 &&
                 !Modifier.isStatic(it.modifiers) &&
                 it.returnType.isEnum &&
@@ -565,7 +568,7 @@ object GearheadSignatureDiscovery {
                 resolveCarParkedConstant(it.returnType) != null
         } ?: return null
 
-        val boolGetters = clazz.declaredMethods.filter {
+        val boolGetters = clazz.declaredMethodsOrEmpty().filter {
             it.parameterCount == 0 &&
                 !Modifier.isStatic(it.modifiers) &&
                 it.returnType == Boolean::class.javaPrimitiveType
@@ -590,12 +593,12 @@ object GearheadSignatureDiscovery {
         // Leftovers include video-allowed (ex. `v` / type-11 bit 0) for YouTube.
         val extraBools = boolGetters.filter { it !in used }
 
-        val speed = clazz.declaredMethods.firstOrNull {
+        val speed = clazz.declaredMethodsOrEmpty().firstOrNull {
             it.parameterCount == 0 &&
                 !Modifier.isStatic(it.modifiers) &&
                 it.returnType == java.lang.Float::class.java &&
                 (it.name == "f" || it.name == "d")
-        } ?: clazz.declaredMethods.firstOrNull {
+        } ?: clazz.declaredMethodsOrEmpty().firstOrNull {
             it.parameterCount == 0 &&
                 !Modifier.isStatic(it.modifiers) &&
                 it.returnType == java.lang.Float::class.java
@@ -642,7 +645,7 @@ object GearheadSignatureDiscovery {
         for (name in candidates) {
             val getter = parkingGetterFromClass(classLoader, name) ?: continue
             // Prefer LocationManager-like hosts (0-arg bools) over unrelated neighbors.
-            val bools = getter.declaringClass.declaredMethods.count {
+            val bools = getter.declaringClass.declaredMethodsOrEmpty().count {
                 it.parameterCount == 0 &&
                     !Modifier.isStatic(it.modifiers) &&
                     it.returnType == Boolean::class.javaPrimitiveType
@@ -674,7 +677,7 @@ object GearheadSignatureDiscovery {
     private fun parkingGetterFromClass(classLoader: ClassLoader, className: String): Method? {
         val clazz = loadObfuscatedClass(classLoader, className) ?: return null
         if (clazz.isInterface || Modifier.isAbstract(clazz.modifiers)) return null
-        return clazz.declaredMethods.firstOrNull {
+        return clazz.declaredMethodsOrEmpty().firstOrNull {
             it.parameterCount == 0 &&
                 !Modifier.isStatic(it.modifiers) &&
                 it.returnType.isEnum &&
@@ -696,7 +699,7 @@ object GearheadSignatureDiscovery {
             runCatching { java.lang.Enum.valueOf(asEnum, name) }.getOrNull()?.let { return it }
         }
         return runCatching {
-            val field = enumClass.declaredFields.firstOrNull { field ->
+            val field = enumClass.declaredFieldsOrEmpty().firstOrNull { field ->
                 (field.name == "CAR_PARKED" ||
                     field.name == "GH_CAR_PARKED" ||
                     field.name == "EVENT_CAR_PARKED") &&
@@ -777,12 +780,12 @@ object GearheadSignatureDiscovery {
     private fun parkedOnlyGateFromClass(classLoader: ClassLoader, className: String): Method? {
         val clazz = loadObfuscatedClass(classLoader, className) ?: return null
         if (clazz.isInterface || clazz.name.contains('$')) return null
-        val hasComponent = clazz.declaredFields.any { f ->
+        val hasComponent = clazz.declaredFieldsOrEmpty().any { f ->
             f.type.name == "android.content.ComponentName" && !Modifier.isStatic(f.modifiers)
         }
         if (!hasComponent) return null
-        return clazz.declaredMethods.firstOrNull { isParkedOnlyRestrictedGate(it) }
-            ?: clazz.declaredMethods.firstOrNull {
+        return clazz.declaredMethodsOrEmpty().firstOrNull { isParkedOnlyRestrictedGate(it) }
+            ?: clazz.declaredMethodsOrEmpty().firstOrNull {
                 Modifier.isStatic(it.modifiers) &&
                     it.parameterCount == 0 &&
                     it.returnType == Boolean::class.javaPrimitiveType
@@ -794,17 +797,17 @@ object GearheadSignatureDiscovery {
             return false
         }
         val hasGetValue = generateSequence(clazz as Class<*>?) { it.superclass }
-            .flatMap { it.declaredMethods.asSequence() }
+            .flatMap { it.declaredMethodsOrEmpty().asSequence() }
             .any {
                 it.parameterCount == 0 &&
                     !Modifier.isStatic(it.modifiers) &&
                     it.returnType == Any::class.java &&
                     (it.name == "e" || it.name == "getValue")
             }
-        val hasParkingEnumField = clazz.declaredFields.any {
+        val hasParkingEnumField = clazz.declaredFieldsOrEmpty().any {
             !Modifier.isStatic(it.modifiers) && it.type.isEnum && isParkingEnum(it.type)
         }
-        val hasVoidRecompute = clazz.declaredMethods.count {
+        val hasVoidRecompute = clazz.declaredMethodsOrEmpty().count {
             it.parameterCount == 0 &&
                 !Modifier.isStatic(it.modifiers) &&
                 it.returnType == Void.TYPE
@@ -857,7 +860,7 @@ object GearheadSignatureDiscovery {
         // Prefer observer bridges (dC/onChanged) or short names on synthetic holders.
         return method.name == "dC" ||
             method.name == "onChanged" ||
-            (method.name.length <= 2 && method.declaringClass.declaredFields.any { it.isSynthetic })
+            (method.name.length <= 2 && method.declaringClass.declaredFieldsOrEmpty().any { it.isSynthetic })
     }
 
     /**
@@ -887,7 +890,7 @@ object GearheadSignatureDiscovery {
         var bestScore = -1
         for (name in candidates) {
             val clazz = loadObfuscatedClass(classLoader, name) ?: continue
-            for (method in clazz.declaredMethods) {
+            for (method in clazz.declaredMethodsOrEmpty()) {
                 if (Modifier.isStatic(method.modifiers) || Modifier.isAbstract(method.modifiers)) {
                     continue
                 }
@@ -901,7 +904,7 @@ object GearheadSignatureDiscovery {
                 if (method.name == "dC" || method.name == "onChanged") score += 10
                 if (method.name.length <= 2) score += 2
                 if (arg != Any::class.java) score += 5
-                if (clazz.declaredFields.any { it.isSynthetic }) score += 4
+                if (clazz.declaredFieldsOrEmpty().any { it.isSynthetic }) score += 4
                 if (score > bestScore) {
                     best = method
                     bestScore = score
@@ -951,7 +954,7 @@ object GearheadSignatureDiscovery {
             return null
         }
 
-        locationManagerClass?.declaredFields?.forEach { field ->
+        locationManagerClass?.declaredFieldsOrEmpty()?.forEach { field ->
             val type = field.type
             if (type.isPrimitive || type == Any::class.java || type.name.startsWith("java.")) return@forEach
             inspectHierarchy(type)?.let { hit ->
@@ -987,15 +990,15 @@ object GearheadSignatureDiscovery {
 
     private fun baseSpeedMethodFromClass(clazz: Class<*>): Method? {
         if (clazz.isInterface || clazz.name.contains('$')) return null
-        val speedUpdate = clazz.declaredMethods.firstOrNull { isValidBaseSpeedUpdateMethod(it) }
+        val speedUpdate = clazz.declaredMethodsOrEmpty().firstOrNull { isValidBaseSpeedUpdateMethod(it) }
             ?: return null
         // Confirm BaseSpeedProvider shape: abstract class with 0-arg Float getter & parking-enum getter.
-        val hasFloatGetter = clazz.declaredMethods.any {
+        val hasFloatGetter = clazz.declaredMethodsOrEmpty().any {
             !Modifier.isStatic(it.modifiers) &&
                 it.parameterCount == 0 &&
                 it.returnType == java.lang.Float::class.java
         }
-        val hasParkingGetter = clazz.declaredMethods.any {
+        val hasParkingGetter = clazz.declaredMethodsOrEmpty().any {
             !Modifier.isStatic(it.modifiers) &&
                 it.parameterCount == 0 &&
                 it.returnType.isEnum &&
@@ -1041,7 +1044,7 @@ object GearheadSignatureDiscovery {
         }
         for (name in candidates) {
             val clazz = loadObfuscatedClass(classLoader, name) ?: continue
-            val hit = clazz.declaredMethods.firstOrNull { isVideoAppsSupportedMethod(it) }
+            val hit = clazz.declaredMethodsOrEmpty().firstOrNull { isVideoAppsSupportedMethod(it) }
             if (hit != null) {
                 ModuleLog.gearhead(
                     "GH-DRIVE-010",
@@ -1061,7 +1064,7 @@ object GearheadSignatureDiscovery {
                     val name = normalizeDexClassName(entries.nextElement())
                     if (!isObfuscatedGearheadClass(name) || !seen.add(name)) continue
                     val clazz = loadObfuscatedClass(classLoader, name) ?: continue
-                    val hit = clazz.declaredMethods.firstOrNull { isVideoAppsSupportedMethod(it) }
+                    val hit = clazz.declaredMethodsOrEmpty().firstOrNull { isVideoAppsSupportedMethod(it) }
                     if (hit != null) {
                         ModuleLog.gearhead(
                             "GH-DRIVE-010",
@@ -1109,7 +1112,7 @@ object GearheadSignatureDiscovery {
         for (name in ordered) {
             val clazz = loadObfuscatedClass(classLoader, name) ?: continue
             // Require a cluster of static boolean 0-arg methods (phenotype host shape).
-            val staticBools = clazz.declaredMethods.filter {
+            val staticBools = clazz.declaredMethodsOrEmpty().filter {
                 Modifier.isStatic(it.modifiers) &&
                     it.parameterCount == 0 &&
                     it.returnType == Boolean::class.javaPrimitiveType
@@ -1144,7 +1147,7 @@ object GearheadSignatureDiscovery {
         val out = linkedSetOf<Method>()
         for (name in seeds) {
             val clazz = loadObfuscatedClass(classLoader, name) ?: continue
-            clazz.declaredMethods
+            clazz.declaredMethodsOrEmpty()
                 .filter { isSensorCallback(it) && !Modifier.isAbstract(it.modifiers) }
                 .forEach { out += it }
         }
@@ -1169,13 +1172,13 @@ object GearheadSignatureDiscovery {
         for (name in candidates) {
             val clazz = loadObfuscatedClass(classLoader, name) ?: continue
             if (constraintsBlocked == null) {
-                clazz.declaredMethods.firstOrNull { isCarAppKeyboardBlocked(it) }?.let { method ->
+                clazz.declaredMethodsOrEmpty().firstOrNull { isCarAppKeyboardBlocked(it) }?.let { method ->
                     constraintsBlocked = method
                     constraintsClass = clazz
                 }
             }
             if (hostBlocked == null) {
-                clazz.declaredMethods.firstOrNull { isCarAppHostKeyboardGate(it) }?.let { method ->
+                clazz.declaredMethodsOrEmpty().firstOrNull { isCarAppHostKeyboardGate(it) }?.let { method ->
                     hostBlocked = method
                 }
             }
@@ -1194,7 +1197,7 @@ object GearheadSignatureDiscovery {
         candidates += listOf("gyr", "gyq")
         for (name in candidates) {
             val clazz = loadObfuscatedClass(classLoader, name) ?: continue
-            val hit = clazz.declaredMethods.firstOrNull { isKeyboardRestrictionUpdate(it) }
+            val hit = clazz.declaredMethodsOrEmpty().firstOrNull { isKeyboardRestrictionUpdate(it) }
             if (hit != null) {
                 ModuleLog.gearhead(
                     "GH-DRIVE-010",
@@ -1215,7 +1218,7 @@ object GearheadSignatureDiscovery {
         candidates += listOf("gyq", "kab")
         for (name in candidates) {
             val clazz = loadObfuscatedClass(classLoader, name) ?: continue
-            clazz.declaredMethods.firstOrNull { isSearchHintBuilder(it, clazz) }?.let { return it }
+            clazz.declaredMethodsOrEmpty().firstOrNull { isSearchHintBuilder(it, clazz) }?.let { return it }
         }
         return null
     }
@@ -1320,9 +1323,14 @@ object GearheadSignatureDiscovery {
 
         val apkPath = ctx.sourcePaths.firstOrNull { it.endsWith(".apk") && apkContainsDex(it) }
             ?: ctx.sourcePath
-        for (className in findDemandControllerClassNamesNearAnchor(apkPath)) {
+        val anchoredNames = findDemandControllerClassNamesNearAnchor(apkPath)
+        for (className in anchoredNames) {
             val hit = demandTargetsFromClass(ctx.classLoader, className, "anchor") ?: continue
-            if (demandOpen == null) demandOpen = hit.demandOpen
+            // AppCompat's ActionMode shares the k/l/j/m + Context shape, so a scan match only
+            // stands when the log-tag anchor confirms its class.
+            if (demandOpen == null || demandOpen.declaringClass.simpleName !in anchoredNames) {
+                demandOpen = hit.demandOpen
+            }
             if (demandTranscription == null || demandTranscription.declaringClass != hit.voiceController) {
                 demandTranscription = hit.demandTranscription
             }
@@ -1371,10 +1379,10 @@ object GearheadSignatureDiscovery {
     ): DemandControllerTargets? {
         val clazz = loadObfuscatedClass(classLoader, className) ?: return null
         if (!looksLikeDemandController(clazz, null)) return null
-        val open = clazz.declaredMethods.firstOrNull { isDemandOpenK(it) }
-            ?: clazz.declaredMethods.firstOrNull { isDemandOpenN(it) }
+        val open = clazz.declaredMethodsOrEmpty().firstOrNull { isDemandOpenK(it) }
+            ?: clazz.declaredMethodsOrEmpty().firstOrNull { isDemandOpenN(it) }
             ?: return null
-        val transcription = clazz.declaredMethods.firstOrNull { isDemandTranscriptionL(it) }
+        val transcription = clazz.declaredMethodsOrEmpty().firstOrNull { isDemandTranscriptionL(it) }
         ModuleLog.gearhead(
             "GH-DRIVE-010",
             "DemandController via $via ${clazz.name} open=${open.name} transcription=${transcription?.name}",
@@ -1580,7 +1588,7 @@ object GearheadSignatureDiscovery {
                         continue
                     }
 
-                    for (method in clazz.declaredMethods) {
+                    for (method in clazz.declaredMethodsOrEmpty()) {
                         if (isSensorCallback(method) && !Modifier.isAbstract(method.modifiers)) {
                             sensorMethods += method
                         }
@@ -1637,8 +1645,8 @@ object GearheadSignatureDiscovery {
                             method.parameterCount == 0 &&
                             looksLikeDemandController(method.returnType, null)
                         ) {
-                            demandK = method.returnType.declaredMethods.firstOrNull { isDemandOpenK(it) }
-                            demandL = method.returnType.declaredMethods.firstOrNull { isDemandTranscriptionL(it) }
+                            demandK = method.returnType.declaredMethodsOrEmpty().firstOrNull { isDemandOpenK(it) }
+                            demandL = method.returnType.declaredMethodsOrEmpty().firstOrNull { isDemandTranscriptionL(it) }
                         }
                         if (searchHint == null && isSearchHintBuilder(method, clazz)) {
                             searchHint = method
@@ -1669,7 +1677,7 @@ object GearheadSignatureDiscovery {
                         }
                     }
 
-                    for (ctor in clazz.declaredConstructors) {
+                    for (ctor in clazz.declaredConstructorsOrEmpty()) {
                         if (textFieldCtor == null && isTextFieldCtor(ctor)) {
                             textFieldCtor = ctor
                         }
@@ -1681,7 +1689,7 @@ object GearheadSignatureDiscovery {
                     if (fragmentClass != null && fragmentClass.isAssignableFrom(clazz)) {
                         if (isImeFragmentBase(clazz)) {
                             imeFragBase = clazz
-                            clazz.declaredMethods.firstOrNull {
+                            clazz.declaredMethodsOrEmpty().firstOrNull {
                                 it.name == "onStart" && it.parameterCount == 0
                             }?.let { imeOnStart = it }
                         }
@@ -1695,7 +1703,7 @@ object GearheadSignatureDiscovery {
         // After IME service found, pick h()/start method on same class if missing.
         imeService?.let { svc ->
             if (imeStart == null) {
-                imeStart = svc.declaredMethods.firstOrNull {
+                imeStart = svc.declaredMethodsOrEmpty().firstOrNull {
                     it.parameterCount == 0 &&
                         it.returnType == Void.TYPE &&
                         !Modifier.isStatic(it.modifiers) &&
@@ -1709,25 +1717,25 @@ object GearheadSignatureDiscovery {
             for (name in seen) {
                 val clazz = loadObfuscatedClass(ctx.classLoader, name) ?: continue
                 if (clazz.isInterface || Modifier.isAbstract(clazz.modifiers)) continue
-                val q = clazz.declaredMethods.firstOrNull {
+                val q = clazz.declaredMethodsOrEmpty().firstOrNull {
                     it.parameterCount == 0 &&
                         it.returnType == Boolean::class.javaPrimitiveType &&
                         it.name == "q"
                 }
-                val s = clazz.declaredMethods.firstOrNull {
+                val s = clazz.declaredMethodsOrEmpty().firstOrNull {
                     it.parameterCount == 0 &&
                         it.returnType == Boolean::class.javaPrimitiveType &&
                         it.name == "s"
                 }
-                val c = clazz.declaredMethods.firstOrNull {
+                val c = clazz.declaredMethodsOrEmpty().firstOrNull {
                     it.parameterCount == 0 && it.returnType == parkingEnum && it.name == "c"
                 }
-                val f = clazz.declaredMethods.firstOrNull {
+                val f = clazz.declaredMethodsOrEmpty().firstOrNull {
                     it.parameterCount == 0 &&
                         it.returnType == java.lang.Float::class.java &&
                         (it.name == "f" || it.name == "d")
                 }
-                val r = clazz.declaredMethods.firstOrNull {
+                val r = clazz.declaredMethodsOrEmpty().firstOrNull {
                     it.parameterCount == 0 &&
                         it.returnType == Boolean::class.javaPrimitiveType &&
                         it.name == "r"
@@ -1748,10 +1756,10 @@ object GearheadSignatureDiscovery {
                 runCatching {
                     val clazz = loadObfuscatedClass(ctx.classLoader, name) ?: return@runCatching
                     if (!base.isAssignableFrom(clazz) || Modifier.isAbstract(clazz.modifiers)) return@runCatching
-                    clazz.declaredMethods.firstOrNull {
+                    clazz.declaredMethodsOrEmpty().firstOrNull {
                         it.name == "d" && it.parameterCount == 0 && !Modifier.isAbstract(it.modifiers)
                     }?.let { imeUnlock += it }
-                    clazz.declaredMethods.firstOrNull {
+                    clazz.declaredMethodsOrEmpty().firstOrNull {
                         it.name == "k" &&
                             it.parameterCount == 0 &&
                             it.returnType == Boolean::class.javaPrimitiveType
@@ -1761,7 +1769,7 @@ object GearheadSignatureDiscovery {
             for (name in seen) {
                 runCatching {
                     val clazz = loadObfuscatedClass(ctx.classLoader, name) ?: return@runCatching
-                    clazz.declaredMethods.firstOrNull {
+                    clazz.declaredMethodsOrEmpty().firstOrNull {
                         it.parameterCount == 0 &&
                             it.returnType == base &&
                             !Modifier.isStatic(it.modifiers) &&
@@ -1850,7 +1858,7 @@ object GearheadSignatureDiscovery {
         var imeCache = targets.imeCacheMethod
         var cursor: Class<*>? = touchIme
         while (cursor != null && cursor != Any::class.java) {
-            val cache = cursor.declaredMethods.firstOrNull { isImeCacheMethod(it, carRegionId) }
+            val cache = cursor.declaredMethodsOrEmpty().firstOrNull { isImeCacheMethod(it, carRegionId) }
             if (cache != null) {
                 imeService = cursor
                 imeCache = cache
@@ -1860,7 +1868,7 @@ object GearheadSignatureDiscovery {
         }
 
         val imeStart = targets.imeStartExternal
-            ?: imeService?.declaredMethods?.firstOrNull {
+            ?: imeService?.declaredMethodsOrEmpty()?.firstOrNull {
                 it.name == "h" && it.parameterCount == 0 && it.returnType == Void.TYPE
             }
 
@@ -1898,9 +1906,9 @@ object GearheadSignatureDiscovery {
     private fun looksLikeDemandController(clazz: Class<*>, demandIface: Class<*>?): Boolean {
         if (demandIface != null && demandIface.isAssignableFrom(clazz)) return true
         // qfx/qfy-shaped: Context field + k/l/j/m methods
-        val names = clazz.declaredMethods.map { it.name }.toSet()
+        val names = clazz.declaredMethodsOrEmpty().map { it.name }.toSet()
         if (!("k" in names && "l" in names && "j" in names && "m" in names)) return false
-        return clazz.declaredFields.any {
+        return clazz.declaredFieldsOrEmpty().any {
             Context::class.java.isAssignableFrom(it.type) && !Modifier.isStatic(it.modifiers)
         }
     }
@@ -1911,8 +1919,8 @@ object GearheadSignatureDiscovery {
         voiceIface: Class<*>?,
     ): Boolean {
         if (voiceIface != null && voiceIface.isAssignableFrom(clazz)) return true
-        val hasSession = clazz.declaredMethods.any { isVoiceSessionStart(it, voiceSessionConfig) }
-        val hasF = clazz.declaredMethods.any { isVoiceTriggerF(it) }
+        val hasSession = clazz.declaredMethodsOrEmpty().any { isVoiceSessionStart(it, voiceSessionConfig) }
+        val hasF = clazz.declaredMethodsOrEmpty().any { isVoiceTriggerF(it) }
         return hasSession && hasF
     }
 
@@ -1932,7 +1940,7 @@ object GearheadSignatureDiscovery {
         // Avoid enumConstants — it runs enum static init and can poison classes like kwv
         // (PhenotypeContext not ready during early LSPosed hook install).
         val named = runCatching {
-            clazz.declaredFields.any {
+            clazz.declaredFieldsOrEmpty().any {
                 it.name == "CAR_PARKED" || it.name == "GH_CAR_PARKED" || it.name == "EVENT_CAR_PARKED"
             }
         }.getOrDefault(false)
@@ -1940,7 +1948,7 @@ object GearheadSignatureDiscovery {
         // AA 18+: parking enum constants are R8-renamed (a/b/c). Accept small self-typed
         // static enum fields when discovered from a LocationManager-shaped host.
         return runCatching {
-            val constants = clazz.declaredFields.count {
+            val constants = clazz.declaredFieldsOrEmpty().count {
                 Modifier.isStatic(it.modifiers) &&
                     it.type == clazz &&
                     !it.name.startsWith("$")
@@ -1958,14 +1966,14 @@ object GearheadSignatureDiscovery {
         if (method.name != "b") return false
         val clazz = method.declaringClass
         if (clazz.name.contains('$')) return false
-        return clazz.declaredFields.any {
+        return clazz.declaredFieldsOrEmpty().any {
             it.type.name == "android.content.ComponentName" && !Modifier.isStatic(it.modifiers)
         }
     }
 
     private fun isKeyboardCallbackInterface(clazz: Class<*>): Boolean {
         if (!clazz.isInterface) return false
-        val methods = clazz.declaredMethods.filter { !it.isDefault }
+        val methods = clazz.declaredMethodsOrEmpty().filter { !it.isDefault }
         return methods.size == 1 &&
             methods[0].parameterCount == 1 &&
             methods[0].parameterTypes[0] == Boolean::class.javaPrimitiveType &&
@@ -1977,7 +1985,8 @@ object GearheadSignatureDiscovery {
         return method.parameterTypes[0] == EditorInfo::class.java &&
             method.parameterTypes[1] == carRegionId &&
             method.returnType == Void.TYPE &&
-            !Modifier.isStatic(method.modifiers)
+            !Modifier.isStatic(method.modifiers) &&
+            !Modifier.isAbstract(method.modifiers)
     }
 
     private fun isMaybeStartExternal(method: Method): Boolean {
@@ -2044,7 +2053,7 @@ object GearheadSignatureDiscovery {
         if (Modifier.isStatic(method.modifiers)) return false
         if (method.name != "d") return false
         // Prefer classes that hold a boolean "keyboard allowed" style field.
-        return clazz.declaredFields.any {
+        return clazz.declaredFieldsOrEmpty().any {
             it.type == Boolean::class.javaPrimitiveType && !Modifier.isStatic(it.modifiers)
         }
     }
@@ -2054,7 +2063,7 @@ object GearheadSignatureDiscovery {
         if (method.returnType != Boolean::class.javaPrimitiveType) return false
         if (method.name != "a" || Modifier.isStatic(method.modifiers)) return false
         // Assistant settings managers typically expose boolean fields b/c.
-        val boolFields = clazz.declaredFields.count {
+        val boolFields = clazz.declaredFieldsOrEmpty().count {
             it.type == Boolean::class.javaPrimitiveType && !Modifier.isStatic(it.modifiers)
         }
         return boolFields >= 2
@@ -2068,13 +2077,13 @@ object GearheadSignatureDiscovery {
     }
 
     private fun isCarUiFlagPair(clazz: Class<*>): Boolean {
-        val boolNoArg = clazz.declaredMethods.filter {
+        val boolNoArg = clazz.declaredMethodsOrEmpty().filter {
             it.parameterCount == 0 &&
                 it.returnType == Boolean::class.javaPrimitiveType &&
                 !Modifier.isStatic(it.modifiers)
         }
         return boolNoArg.any { it.name == "a" } && boolNoArg.any { it.name == "b" } &&
-            clazz.declaredFields.count {
+            clazz.declaredFieldsOrEmpty().count {
                 it.type == java.lang.Boolean::class.java && !Modifier.isStatic(it.modifiers)
             } >= 1
     }
@@ -2088,7 +2097,7 @@ object GearheadSignatureDiscovery {
         val clazz = method.declaringClass
         if (clazz.name.contains('$')) return false
         if (clazz.simpleName == "ahhr") return false
-        return clazz.declaredMethods.count {
+        return clazz.declaredMethodsOrEmpty().count {
             Modifier.isStatic(it.modifiers) &&
                 it.parameterCount == 0 &&
                 it.returnType == Boolean::class.javaPrimitiveType
@@ -2100,7 +2109,7 @@ object GearheadSignatureDiscovery {
         if (method.parameterTypes[1] != Boolean::class.javaPrimitiveType) return false
         if (method.returnType != Void.TYPE) return false
         if (Modifier.isStatic(method.modifiers)) return false
-        return method.declaringClass.declaredFields.any {
+        return method.declaringClass.declaredFieldsOrEmpty().any {
             it.type == Boolean::class.javaPrimitiveType && !Modifier.isStatic(it.modifiers)
         }
     }
@@ -2112,10 +2121,10 @@ object GearheadSignatureDiscovery {
         if (method.name != "b") return false
         // juv-style constraints host: instance fields include ComponentName + boolean keyboard flag.
         val clazz = method.declaringClass
-        val hasComponent = clazz.declaredFields.any {
+        val hasComponent = clazz.declaredFieldsOrEmpty().any {
             it.type.name == "android.content.ComponentName" && !Modifier.isStatic(it.modifiers)
         }
-        val hasBool = clazz.declaredFields.any {
+        val hasBool = clazz.declaredFieldsOrEmpty().any {
             it.type == Boolean::class.javaPrimitiveType && !Modifier.isStatic(it.modifiers)
         }
         return hasComponent && hasBool
@@ -2134,18 +2143,18 @@ object GearheadSignatureDiscovery {
         if (ctor.parameterCount != 2) return false
         if (ctor.parameterTypes[1] != Boolean::class.javaPrimitiveType) return false
         // Class should expose boolean field for isKeyboardAllowed.
-        return clazz.declaredFields.any {
+        return clazz.declaredFieldsOrEmpty().any {
             it.type == Boolean::class.javaPrimitiveType && !Modifier.isStatic(it.modifiers)
         }
     }
 
     private fun isImeFragmentBase(clazz: Class<*>): Boolean {
         if (Modifier.isFinal(clazz.modifiers)) return false
-        val lockField = clazz.declaredFields.firstOrNull {
+        val lockField = clazz.declaredFieldsOrEmpty().firstOrNull {
             it.name == "c" && it.type == Boolean::class.javaPrimitiveType
         } ?: return false
         if (Modifier.isStatic(lockField.modifiers)) return false
-        return clazz.declaredMethods.any {
+        return clazz.declaredMethodsOrEmpty().any {
             it.name == "d" && it.parameterCount == 0 && Modifier.isAbstract(it.modifiers)
         }
     }
