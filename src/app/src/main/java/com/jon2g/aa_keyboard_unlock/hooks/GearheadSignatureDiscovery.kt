@@ -1320,9 +1320,14 @@ object GearheadSignatureDiscovery {
 
         val apkPath = ctx.sourcePaths.firstOrNull { it.endsWith(".apk") && apkContainsDex(it) }
             ?: ctx.sourcePath
-        for (className in findDemandControllerClassNamesNearAnchor(apkPath)) {
+        val anchoredNames = findDemandControllerClassNamesNearAnchor(apkPath)
+        for (className in anchoredNames) {
             val hit = demandTargetsFromClass(ctx.classLoader, className, "anchor") ?: continue
-            if (demandOpen == null) demandOpen = hit.demandOpen
+            // AppCompat's ActionMode shares the k/l/j/m + Context shape, so a scan match only
+            // stands when the log-tag anchor confirms its class.
+            if (demandOpen == null || demandOpen.declaringClass.simpleName !in anchoredNames) {
+                demandOpen = hit.demandOpen
+            }
             if (demandTranscription == null || demandTranscription.declaringClass != hit.voiceController) {
                 demandTranscription = hit.demandTranscription
             }
@@ -1977,7 +1982,8 @@ object GearheadSignatureDiscovery {
         return method.parameterTypes[0] == EditorInfo::class.java &&
             method.parameterTypes[1] == carRegionId &&
             method.returnType == Void.TYPE &&
-            !Modifier.isStatic(method.modifiers)
+            !Modifier.isStatic(method.modifiers) &&
+            !Modifier.isAbstract(method.modifiers)
     }
 
     private fun isMaybeStartExternal(method: Method): Boolean {
