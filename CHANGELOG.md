@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Gearhead discovery crash on Android 16 with AA 18.2** (`NoClassDefFoundError: android.service.personalcontext.insight.ContextInsight`) — classes that reference platform APIs missing on the device are skipped, so hooks install, the discovery cache is written, and Gearhead processes no longer rescan on every start (`DiscoveryCache` schema v37)
+- **Truncated Gearhead dex scans** — one such class no longer ends the scan of its whole dex file and hides later hook targets
+- **False demand / IME targets** — AppCompat's `ActionMode` is no longer taken for `GH.DemandController`, and abstract IME cache methods, which cannot be hooked, are ignored
+
 ## [2.7.0] - 2026-12-18
 
 Real-car head-unit video-app eligibility hook for YouTube / parked-only video (`#2`).

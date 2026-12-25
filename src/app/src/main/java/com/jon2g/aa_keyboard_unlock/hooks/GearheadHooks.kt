@@ -19,6 +19,7 @@ import com.jon2g.aa_keyboard_unlock.xposed.HookParam
 import com.jon2g.aa_keyboard_unlock.xposed.MethodHook
 import com.jon2g.aa_keyboard_unlock.xposed.MethodReplacement
 import com.jon2g.aa_keyboard_unlock.xposed.Reflect
+import com.jon2g.aa_keyboard_unlock.xposed.declaredMethodsOrEmpty
 import io.github.libxposed.api.XposedInterface
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
@@ -375,7 +376,7 @@ object GearheadHooks {
         }
         // Prefer LiveData getValue shape (fef.e); never Object.clone()/getClass().
         val getValueCandidates = generateSequence(fusedClass as Class<*>?) { it.superclass }
-            .flatMap { it.declaredMethods.asSequence() }
+            .flatMap { it.declaredMethodsOrEmpty().asSequence() }
             .filter {
                 it.parameterCount == 0 &&
                     !Modifier.isStatic(it.modifiers) &&
@@ -422,7 +423,7 @@ object GearheadHooks {
         // superclasses so cold-start/observer pushes never latch false when parked composite is active.
         val pushMethods = generateSequence(fusedClass.superclass) { it.superclass }
             .takeWhile { it != Any::class.java }
-            .flatMap { it.declaredMethods.asSequence() }
+            .flatMap { it.declaredMethodsOrEmpty().asSequence() }
             .filter {
                 !Modifier.isStatic(it.modifiers) &&
                     !Modifier.isAbstract(it.modifiers) &&
