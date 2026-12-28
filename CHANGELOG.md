@@ -12,11 +12,11 @@ All notable changes to this project are documented here.
 
 ## [2.7.1] - 2026-12-28
 
-Fork release (ptewee) with optional launcher icon hiding.
+Fork build based on upstream [v2.7.0](https://github.com/Jon2G/AA_keyboard_unlock/releases/tag/v2.7.0). Core module behavior is unchanged.
 
 ### Added
 
-- **Hide launcher icon** — Settings toggle disables the launcher `activity-alias` so the module icon no longer appears in the home screen or app drawer. Open settings from LSPosed Manager → Modules when the icon is hidden.
+- **Hide launcher icon** — Settings toggle disables the launcher `activity-alias` so the module no longer appears in the home screen or app drawer. When hidden, open settings from LSPosed Manager → Modules → **Module settings** (fixed in v2.7.2).
 
 ## [2.7.0] - 2026-12-18
 
