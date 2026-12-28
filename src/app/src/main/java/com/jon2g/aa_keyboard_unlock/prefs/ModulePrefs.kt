@@ -3,6 +3,7 @@ package com.jon2g.aa_keyboard_unlock.prefs
 import android.content.Context
 import android.content.SharedPreferences
 import com.jon2g.aa_keyboard_unlock.BuildConfig
+import com.jon2g.aa_keyboard_unlock.LauncherIconVisibility
 import java.io.File
 
 object ModulePrefs {
@@ -14,6 +15,7 @@ object ModulePrefs {
     const val KEY_UNLOCK_LAUNCHER_PARKED_APPS = "unlock_launcher_parked_apps"
     const val KEY_UNLOCK_VIDEO_PARKED_ONLY = "unlock_video_parked_only"
     const val KEY_SENSOR_DIAGNOSTIC = "sensor_diagnostic"
+    const val KEY_HIDE_LAUNCHER_ICON = "hide_launcher_icon"
     const val KEY_MAPS_MIC_UNTIL = "maps_mic_until"
 
     const val DEFAULT_ENABLED = true
@@ -21,6 +23,7 @@ object ModulePrefs {
     const val DEFAULT_UNLOCK_LAUNCHER_PARKED_APPS = true
     const val DEFAULT_UNLOCK_VIDEO_PARKED_ONLY = true
     const val DEFAULT_SENSOR_DIAGNOSTIC = false
+    const val DEFAULT_HIDE_LAUNCHER_ICON = false
 
     /** LSPosed allows world-readable prefs when [xposedsharedprefs] manifest meta-data is set. */
     private const val MODE_WORLD_READABLE = 0x00000001
@@ -189,6 +192,15 @@ object ModulePrefs {
             enabled,
             ModulePrefsProvider.URI_SENSOR_DIAGNOSTIC,
         )
+    }
+
+    fun isHideLauncherIconEnabled(context: Context): Boolean =
+        appPrefs(context).getBoolean(KEY_HIDE_LAUNCHER_ICON, DEFAULT_HIDE_LAUNCHER_ICON)
+
+    fun setHideLauncherIconEnabled(context: Context, hide: Boolean) {
+        appPrefs(context).edit().putBoolean(KEY_HIDE_LAUNCHER_ICON, hide).apply()
+        sharedWritablePrefs(context).edit().putBoolean(KEY_HIDE_LAUNCHER_ICON, hide).apply()
+        LauncherIconVisibility.apply(context, hide)
     }
 
     private fun writeBooleanPref(context: Context, key: String, enabled: Boolean, uri: android.net.Uri) {

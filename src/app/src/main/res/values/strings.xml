@@ -10,6 +10,8 @@
     <string name="unlock_launcher_parked_apps_summary">Normalizes parked vehicle state (gear, parking brake, speed-to-parked, NO_CONFIG) for launcher Customize and parked-only apps (e.g. GameSnacks, Candy Crush). Takes effect on the next sensor packet; toggle off to restore stock restrictions.</string>
     <string name="unlock_video_parked_only_title">Parked-only video (YouTube)</string>
     <string name="unlock_video_parked_only_summary">Safety warning: watching video while driving is distracting and dangerous and may be illegal in your jurisdiction. Intended for passenger or parked use only; comply with local traffic laws. Clears NO_VIDEO and shares parked-composite normalization.</string>
+    <string name="hide_launcher_icon_title">Hide launcher icon</string>
+    <string name="hide_launcher_icon_summary">Removes this app from the home screen and app drawer. Open settings from LSPosed Manager → Modules → AA Keyboard Unlock.</string>
     <string name="sensor_diagnostic_title">Sensor ingress diagnostic (log-only)</string>
     <string name="sensor_diagnostic_summary">Off by default (debug/logging builds only). Records raw numeric sensor IDs, pre/post values, and consumer states with location coordinates redacted. Makes no new spoofing changes.</string>
     <string name="debug_build_on">Verbose logging: ON (logging build — MAPS-DRIVE traces enabled)</string>
@@ -22,7 +24,7 @@
     <string name="view_source_github">View source on GitHub</string>
     <string name="mit_license">MIT License</string>
     <string name="creator_name">Jonathan Eduardo García García</string>
-    <string name="repo_url">https://github.com/Jon2G/AA_keyboard_unlock</string>
+    <string name="repo_url">https://github.com/ptewee/AA_keyboard_unlock</string>
     <string name="check_for_updates">Check for updates</string>
     <string name="update_checking">Checking for updates…</string>
     <string name="update_up_to_date">You\'re on the latest version.</string>

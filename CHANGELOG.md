@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [2.7.1] - 2026-12-28
+
+Fork release (ptewee) with optional launcher icon hiding.
+
+### Added
+
+- **Hide launcher icon** — Settings toggle disables the launcher `activity-alias` so the module icon no longer appears in the home screen or app drawer. Open settings from LSPosed Manager → Modules when the icon is hidden.
+
 ## [2.7.0] - 2026-12-18
 
 Real-car head-unit video-app eligibility hook for YouTube / parked-only video (`#2`).

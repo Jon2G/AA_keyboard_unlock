@@ -35,6 +35,11 @@ class SettingsActivity : AppCompatActivity() {
 
         val prefs = ModulePrefs.appPrefs(this)
 
+        LauncherIconVisibility.apply(
+            this,
+            ModulePrefs.isHideLauncherIconEnabled(this),
+        )
+
         findViewById<MaterialSwitch>(R.id.switch_enable).apply {
             isChecked = prefs.getBoolean(ModulePrefs.KEY_ENABLED, ModulePrefs.DEFAULT_ENABLED)
             setOnCheckedChangeListener { _, checked ->
@@ -69,6 +74,13 @@ class SettingsActivity : AppCompatActivity() {
             )
             setOnCheckedChangeListener { _, checked ->
                 ModulePrefs.setUnlockVideoParkedOnlyEnabled(this@SettingsActivity, checked)
+            }
+        }
+
+        findViewById<MaterialSwitch>(R.id.switch_hide_launcher_icon).apply {
+            isChecked = ModulePrefs.isHideLauncherIconEnabled(this@SettingsActivity)
+            setOnCheckedChangeListener { _, checked ->
+                ModulePrefs.setHideLauncherIconEnabled(this@SettingsActivity, checked)
             }
         }
 
