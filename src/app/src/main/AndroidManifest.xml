@@ -21,6 +21,30 @@
             android:exported="true"
             android:label="@string/app_name" />
 
+        <!-- LSPosed "Module settings" (AppHelper.getSettingsIntent) -->
+        <activity-alias
+            android:name=".ModuleSettingsActivityAlias"
+            android:targetActivity=".SettingsActivity"
+            android:exported="true"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Fallback when the manager resolves ACTION_MAIN + CATEGORY_INFO (before LAUNCHER) -->
+        <activity-alias
+            android:name=".InfoActivityAlias"
+            android:targetActivity=".SettingsActivity"
+            android:exported="true"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.INFO" />
+            </intent-filter>
+        </activity-alias>
+
         <activity-alias
             android:name=".LauncherActivityAlias"
             android:targetActivity=".SettingsActivity"

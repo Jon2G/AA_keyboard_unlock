@@ -11,7 +11,8 @@
     <string name="unlock_video_parked_only_title">Parked-only video (YouTube)</string>
     <string name="unlock_video_parked_only_summary">Safety warning: watching video while driving is distracting and dangerous and may be illegal in your jurisdiction. Intended for passenger or parked use only; comply with local traffic laws. Clears NO_VIDEO and shares parked-composite normalization.</string>
     <string name="hide_launcher_icon_title">Hide launcher icon</string>
-    <string name="hide_launcher_icon_summary">Removes this app from the home screen and app drawer. Open settings from LSPosed Manager → Modules → AA Keyboard Unlock.</string>
+    <string name="hide_launcher_icon_summary">Removes this app from the home screen and app drawer. Open settings from LSPosed Manager → Modules → AA Keyboard Unlock → Module settings.</string>
+    <string name="hide_launcher_icon_enabled_snackbar">Launcher icon hidden. Reopen from LSPosed Manager → Module settings.</string>
     <string name="sensor_diagnostic_title">Sensor ingress diagnostic (log-only)</string>
     <string name="sensor_diagnostic_summary">Off by default (debug/logging builds only). Records raw numeric sensor IDs, pre/post values, and consumer states with location coordinates redacted. Makes no new spoofing changes.</string>
     <string name="debug_build_on">Verbose logging: ON (logging build — MAPS-DRIVE traces enabled)</string>

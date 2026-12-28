@@ -4,12 +4,18 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 
-/** Shows or hides the app icon in the launcher by enabling/disabling [LauncherActivityAlias]. */
+/** Shows or hides the app icon in the launcher by enabling/disabling [LauncherActivityAlias] only. */
 object LauncherIconVisibility {
     private const val LAUNCHER_ALIAS_CLASS = ".LauncherActivityAlias"
 
+    fun isHidden(context: Context): Boolean {
+        val component = launcherComponent(context)
+        return context.packageManager.getComponentEnabledSetting(component) ==
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+    }
+
     fun apply(context: Context, hideLauncherIcon: Boolean) {
-        val component = ComponentName(context.packageName, "${context.packageName}$LAUNCHER_ALIAS_CLASS")
+        val component = launcherComponent(context)
         val newState = if (hideLauncherIcon) {
             PackageManager.COMPONENT_ENABLED_STATE_DISABLED
         } else {
@@ -24,4 +30,7 @@ object LauncherIconVisibility {
             )
         }
     }
+
+    private fun launcherComponent(context: Context): ComponentName =
+        ComponentName(context.packageName, "${context.packageName}$LAUNCHER_ALIAS_CLASS")
 }

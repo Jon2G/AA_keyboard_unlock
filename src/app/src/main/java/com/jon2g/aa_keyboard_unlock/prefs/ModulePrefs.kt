@@ -198,9 +198,20 @@ object ModulePrefs {
         appPrefs(context).getBoolean(KEY_HIDE_LAUNCHER_ICON, DEFAULT_HIDE_LAUNCHER_ICON)
 
     fun setHideLauncherIconEnabled(context: Context, hide: Boolean) {
+        writeHideLauncherIconPref(context, hide)
+        LauncherIconVisibility.apply(context, hide)
+    }
+
+    fun writeHideLauncherIconPref(context: Context, hide: Boolean) {
         appPrefs(context).edit().putBoolean(KEY_HIDE_LAUNCHER_ICON, hide).apply()
         sharedWritablePrefs(context).edit().putBoolean(KEY_HIDE_LAUNCHER_ICON, hide).apply()
-        LauncherIconVisibility.apply(context, hide)
+    }
+
+    /** Disable the launcher alias once settings are reachable via a non-launcher component. */
+    fun applySavedLauncherIconVisibility(context: Context) {
+        if (isHideLauncherIconEnabled(context)) {
+            LauncherIconVisibility.apply(context, hideLauncherIcon = true)
+        }
     }
 
     private fun writeBooleanPref(context: Context, key: String, enabled: Boolean, uri: android.net.Uri) {
