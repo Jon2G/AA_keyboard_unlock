@@ -4,6 +4,20 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [2.7.2] - 2026-12-28
+
+### Fixed
+
+- **Hide launcher icon** — keep always-enabled `MODULE_SETTINGS` and `INFO` activity aliases so LSPosed Manager still shows **Module settings** when the drawer icon is hidden; defer disabling the launcher alias until settings are reopened via the real activity component to avoid the UI closing immediately on toggle.
+
+## [2.7.1] - 2026-12-28
+
+Fork build based on upstream [v2.7.0](https://github.com/Jon2G/AA_keyboard_unlock/releases/tag/v2.7.0). Core module behavior is unchanged.
+
+### Added
+
+- **Hide launcher icon** — Settings toggle disables the launcher `activity-alias` so the module no longer appears in the home screen or app drawer. When hidden, open settings from LSPosed Manager → Modules → **Module settings** (fixed in v2.7.2).
+
 ## [2.7.0] - 2026-12-18
 
 Real-car head-unit video-app eligibility hook for YouTube / parked-only video (`#2`).

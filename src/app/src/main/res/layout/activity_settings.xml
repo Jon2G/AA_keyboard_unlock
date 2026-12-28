@@ -97,6 +97,20 @@
                 android:textAppearance="?attr/textAppearanceBodySmall" />
 
             <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/switch_hide_launcher_icon"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/hide_launcher_icon_title" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="4dp"
+                android:paddingBottom="16dp"
+                android:text="@string/hide_launcher_icon_summary"
+                android:textAppearance="?attr/textAppearanceBodySmall" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
                 android:id="@+id/switch_sensor_diagnostic"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

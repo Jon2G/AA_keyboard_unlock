@@ -1,5 +1,6 @@
 package com.jon2g.aa_keyboard_unlock
 
+import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -24,6 +25,7 @@ import kotlinx.coroutines.withContext
 class SettingsActivity : AppCompatActivity() {
 
     private var isCheckingUpdates = false
+    private var pendingApplyHideLauncher = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -34,6 +36,12 @@ class SettingsActivity : AppCompatActivity() {
         supportActionBar?.setDisplayShowTitleEnabled(true)
 
         val prefs = ModulePrefs.appPrefs(this)
+
+        if (intent.getBooleanExtra(EXTRA_APPLY_HIDE_LAUNCHER, false)) {
+            pendingApplyHideLauncher = true
+        } else if (ModulePrefs.isHideLauncherIconEnabled(this)) {
+            LauncherIconVisibility.apply(this, hideLauncherIcon = true)
+        }
 
         findViewById<MaterialSwitch>(R.id.switch_enable).apply {
             isChecked = prefs.getBoolean(ModulePrefs.KEY_ENABLED, ModulePrefs.DEFAULT_ENABLED)
@@ -69,6 +77,16 @@ class SettingsActivity : AppCompatActivity() {
             )
             setOnCheckedChangeListener { _, checked ->
                 ModulePrefs.setUnlockVideoParkedOnlyEnabled(this@SettingsActivity, checked)
+            }
+        }
+
+        val hideLauncherSwitch = findViewById<MaterialSwitch>(R.id.switch_hide_launcher_icon)
+        hideLauncherSwitch.isChecked = ModulePrefs.isHideLauncherIconEnabled(this)
+        hideLauncherSwitch.setOnCheckedChangeListener { _, checked ->
+            if (checked) {
+                requestHideLauncherIcon()
+            } else {
+                ModulePrefs.setHideLauncherIconEnabled(this@SettingsActivity, hide = false)
             }
         }
 
@@ -111,8 +129,27 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_APPLY_HIDE_LAUNCHER, false)) {
+            pendingApplyHideLauncher = true
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        if (pendingApplyHideLauncher) {
+            pendingApplyHideLauncher = false
+            ModulePrefs.applySavedLauncherIconVisibility(this)
+            if (ModulePrefs.isHideLauncherIconEnabled(this)) {
+                Snackbar.make(
+                    findViewById(R.id.switch_hide_launcher_icon),
+                    R.string.hide_launcher_icon_enabled_snackbar,
+                    Snackbar.LENGTH_LONG,
+                ).show()
+            }
+        }
         if (UpdatePrefs.isUpdateJustInstalled(this)) {
             UpdatePrefs.setUpdateJustInstalled(this, false)
         }
@@ -166,5 +203,24 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * Disabling the launcher [activity-alias] while the current task was started through that
+     * alias can finish this activity. Re-launch [SettingsActivity] by explicit component first,
+     * then disable the launcher alias on the next resume.
+     */
+    private fun requestHideLauncherIcon() {
+        ModulePrefs.writeHideLauncherIconPref(this, hide = true)
+        val relaunch = Intent(Intent.ACTION_MAIN).apply {
+            component = ComponentName(this@SettingsActivity, SettingsActivity::class.java)
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(EXTRA_APPLY_HIDE_LAUNCHER, true)
+        }
+        startActivity(relaunch)
+    }
+
+    companion object {
+        private const val EXTRA_APPLY_HIDE_LAUNCHER = "apply_hide_launcher"
     }
 }

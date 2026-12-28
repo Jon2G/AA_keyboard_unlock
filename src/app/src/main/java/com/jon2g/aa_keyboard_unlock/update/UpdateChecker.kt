@@ -17,7 +17,7 @@ data class UpdateInfo(
 
 object UpdateChecker {
     private const val API_URL =
-        "https://api.github.com/repos/Jon2G/AA_keyboard_unlock/releases/latest"
+        "https://api.github.com/repos/ptewee/AA_keyboard_unlock/releases/latest"
     private const val APK_PREFIX = "aa-keyboard-unlock-"
     private const val TIMEOUT_MS = 10_000
 
