@@ -148,3 +148,19 @@ object Reflect {
         }
     }
 }
+
+/**
+ * Listing a class's members resolves every type in their signatures, so one reference to an API
+ * missing on this Android version throws [NoClassDefFoundError] for the whole class. Discovery
+ * walks arbitrary host classes and must skip those instead of aborting.
+ */
+fun Class<*>.declaredMethodsOrEmpty(): Array<Method> =
+    try { declaredMethods } catch (_: LinkageError) { emptyArray() }
+
+/** @see declaredMethodsOrEmpty */
+fun Class<*>.declaredFieldsOrEmpty(): Array<Field> =
+    try { declaredFields } catch (_: LinkageError) { emptyArray() }
+
+/** @see declaredMethodsOrEmpty */
+fun Class<*>.declaredConstructorsOrEmpty(): Array<Constructor<*>> =
+    try { declaredConstructors } catch (_: LinkageError) { emptyArray() }

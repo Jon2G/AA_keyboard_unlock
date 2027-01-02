@@ -5,7 +5,7 @@ Reverse-engineered originally from AA **17.1.662404-release**. As of **v2.x**, h
 ## Runtime strategy
 
 1. `GearheadSignatureDiscovery` scans dex for stable shapes (sensor `d(int,long,float[],byte[])`, `EditorInfo`+`CarRegionId` IME, `VoiceSessionConfig`, `DemandClientService`, parking enum `CAR_PARKED`, etc.).
-2. `DiscoveryCache` persists resolved member descriptors under the hooked app’s private prefs, keyed by `packageName@longVersionCode` + schema version.
+2. `DiscoveryCache` persists resolved member descriptors under the hooked app’s private prefs, keyed by `packageName@longVersionCode` + schema version. For Gearhead it also records that every search ran on this OS build, so missing targets are not searched for again until Gearhead or the OS changes.
 3. On AA update → fingerprint miss → one rescan → rewrite cache.
 4. Short-name fallbacks remain only as last resort for known shapes (e.g. `lhu.q`, `juv.b`, `xaq.c`, `kxi.F`, `qfy.k`).
 
