@@ -171,7 +171,25 @@ object GearheadSignatureDiscovery {
     @Volatile
     private var cached: DiscoveredTargets? = null
 
+    /** Dex text shared by every anchor lookup of one [withAnchorIndex] run, then released. */
+    private var anchorIndex: DexAnchorIndex? = null
+
+    /** An APK read failed, so a target missing from this [discover] run may still exist. */
+    private var searchIncomplete = false
+
     fun discover(ctx: HookContext, force: Boolean = false): DiscoveredTargets {
+        searchIncomplete = false
+        return withAnchorIndex { discoverTargets(ctx, force) }
+    }
+
+    private inline fun <T> withAnchorIndex(block: () -> T): T =
+        try {
+            block()
+        } finally {
+            anchorIndex = null
+        }
+
+    private fun discoverTargets(ctx: HookContext, force: Boolean): DiscoveredTargets {
         val profiler = StartupProfiler.current()
         if (!force) {
             cached?.let {
@@ -194,35 +212,18 @@ object GearheadSignatureDiscovery {
             if (payload != null) {
                 val resolved = resolveFromCache(ctx.classLoader, payload)
                 if (resolved != null && !resolved.isEffectivelyEmpty()) {
-                    val enriched = enrichDrivingGateAnchors(
-                        ctx,
-                        enrichDemandAnchors(ctx, resolved),
-                    )
-                    if (enriched != resolved) {
-                        hostCtx?.let { hc ->
-                            fingerprint?.let { fp ->
-                                val payload = enriched.toCachePayload()
-                                DiscoveryCache.save(hc, DiscoveryCache.Namespace.GEARHEAD, fp, payload)
-                                DiscoveryCache.logWrite(
-                                    ModuleLog.Process.GH,
-                                    DiscoveryCache.Namespace.GEARHEAD,
-                                    fp,
-                                    payload.members.size,
-                                )
-                            }
-                        }
-                    } else if (enriched.demandOpen != null && resolved.demandOpen == null) {
-                        if (hostCtx != null && fingerprint != null) {
-                            val payload = enriched.toCachePayload()
-                            DiscoveryCache.save(hostCtx, DiscoveryCache.Namespace.GEARHEAD, fingerprint, payload)
-                            DiscoveryCache.logWrite(
-                                ModuleLog.Process.GH,
-                                DiscoveryCache.Namespace.GEARHEAD,
-                                fingerprint,
-                                payload.members.size,
-                            )
-                        }
+                    // Targets this Gearhead version does not have stay missing until it or the OS
+                    // changes. Searching for them again would cost seconds on every process start.
+                    val searched = DiscoveryCache.isSearchComplete(
+                        hostCtx,
+                        DiscoveryCache.Namespace.GEARHEAD,
+                    ) && resolved.toCachePayload().members.size == payload.members.size
+                    val enriched = if (searched) {
+                        resolved
+                    } else {
+                        enrichDrivingGateAnchors(ctx, enrichDemandAnchors(ctx, resolved))
                     }
+                    if (!searched) saveToCache(hostCtx, fingerprint, enriched)
                     DiscoveryCache.logHit(
                         ModuleLog.Process.GH,
                         DiscoveryCache.Namespace.GEARHEAD,
@@ -264,17 +265,27 @@ object GearheadSignatureDiscovery {
         val enriched = enrichDrivingGateAnchors(ctx, enrichDemandAnchors(ctx, scanned))
         cached = enriched
         if (hostCtx != null && fingerprint != null && !enriched.isEffectivelyEmpty()) {
-            val payload = enriched.toCachePayload()
-            DiscoveryCache.save(hostCtx, DiscoveryCache.Namespace.GEARHEAD, fingerprint, payload)
-            DiscoveryCache.logWrite(
-                ModuleLog.Process.GH,
-                DiscoveryCache.Namespace.GEARHEAD,
-                fingerprint,
-                payload.members.size,
-            )
+            saveToCache(hostCtx, fingerprint, enriched)
         }
         logDiscovery(enriched)
         return enriched
+    }
+
+    private fun saveToCache(context: Context, fingerprint: String, targets: DiscoveredTargets) {
+        val payload = targets.toCachePayload()
+        DiscoveryCache.save(
+            context,
+            DiscoveryCache.Namespace.GEARHEAD,
+            fingerprint,
+            payload,
+            searchComplete = !searchIncomplete,
+        )
+        DiscoveryCache.logWrite(
+            ModuleLog.Process.GH,
+            DiscoveryCache.Namespace.GEARHEAD,
+            fingerprint,
+            payload.members.size,
+        )
     }
 
     /**
@@ -1232,33 +1243,7 @@ object GearheadSignatureDiscovery {
         // Always harvest short class descriptors near the string. Preferring an old R8 seed
         // (e.g. "lib") must NOT hide neighbors (AA 18.1 LocationManager is lzl, not lib).
         // Video/fused/ParkedAppMgr log tags often sit ~30–40KB from L…; use WIDE_NEEDLE_WINDOW.
-        val nearby = linkedSetOf<String>()
-        val classRegex = Regex("""L(?:defpackage/)?([a-z]{2,5});""")
-        val half = windowBytes.coerceAtLeast(4096)
-        runCatching {
-            java.util.zip.ZipFile(File(apkPath)).use { zip ->
-                val dexNames = zip.entries().asSequence()
-                    .map { it.name }
-                    .filter { it == "classes.dex" || it.matches(Regex("classes\\d+\\.dex")) }
-                    .toList()
-                for (dexName in dexNames) {
-                    val entry = zip.getEntry(dexName) ?: continue
-                    val text = zip.getInputStream(entry).readBytes().toString(Charsets.ISO_8859_1)
-                    var idx = text.indexOf(needle)
-                    while (idx >= 0) {
-                        val start = (idx - half).coerceAtLeast(0)
-                        val end = (idx + needle.length + half).coerceAtMost(text.length)
-                        val slice = text.substring(start, end)
-                        for (match in classRegex.findAll(slice)) {
-                            nearby.add(match.groupValues[1])
-                        }
-                        idx = text.indexOf(needle, idx + needle.length)
-                    }
-                }
-            }
-        }.onFailure {
-            ModuleLog.gearhead("GH-DRIVE-010", "dex anchor scan failed: ${it.message}", always = true)
-        }
+        val nearby = classNamesNear(apkPath, listOf(needle), windowBytes.coerceAtLeast(4096))
         val ordered = linkedSetOf<String>()
         if (!preferredSimpleName.isNullOrEmpty()) {
             ordered.add(preferredSimpleName)
@@ -1295,8 +1280,9 @@ object GearheadSignatureDiscovery {
 
     /** Last-chance demand open resolver for hook install when cache/scan missed demand_k. */
     fun resolveDemandOpen(ctx: HookContext): Method? {
-        cached?.demandOpen?.let { return it }
-        return resolveDemandControllerTargets(ctx).demandOpen
+        // discover() already ran this same search, so a miss there is final.
+        cached?.let { return it.demandOpen }
+        return withAnchorIndex { resolveDemandControllerTargets(ctx).demandOpen }
     }
 
     private data class DemandControllerTargets(
@@ -1392,43 +1378,19 @@ object GearheadSignatureDiscovery {
     }
 
     /** Find obfuscated class names in the dex window around GH.DemandController log tag. */
-    private fun findDemandControllerClassNamesNearAnchor(apkPath: String): List<String> {
-        val names = linkedSetOf<String>()
-        val needles = listOf("GH.DemandController", "openDemandSpace:")
+    private fun findDemandControllerClassNamesNearAnchor(apkPath: String): List<String> =
+        classNamesNear(apkPath, listOf("GH.DemandController", "openDemandSpace:"), 4096)
+
+    private fun classNamesNear(apkPath: String, needles: List<String>, windowBytes: Int): List<String> =
         runCatching {
-            java.util.zip.ZipFile(File(apkPath)).use { zip ->
-                val dexNames = zip.entries().asSequence()
-                    .map { it.name }
-                    .filter { it == "classes.dex" || it.matches(Regex("classes\\d+\\.dex")) }
-                    .toList()
-                for (dexName in dexNames) {
-                    val entry = zip.getEntry(dexName) ?: continue
-                    val bytes = zip.getInputStream(entry).readBytes()
-                    val text = bytes.toString(Charsets.ISO_8859_1)
-                    for (needle in needles) {
-                        var idx = text.indexOf(needle)
-                        while (idx >= 0) {
-                            val start = (idx - 4096).coerceAtLeast(0)
-                            val end = (idx + needle.length + 4096).coerceAtMost(text.length)
-                            val slice = text.substring(start, end)
-                            val pattern = Regex("""L(?:defpackage/)?([a-z]{2,5});""")
-                            for (match in pattern.findAll(slice)) {
-                                names.add(match.groupValues[1])
-                            }
-                            idx = text.indexOf(needle, idx + needle.length)
-                        }
-                    }
-                }
-            }
-        }.onFailure {
-            ModuleLog.gearhead(
-                "GH-DRIVE-010",
-                "demand anchor scan failed: ${it.message}",
-                always = true,
-            )
+            val index = anchorIndex?.takeIf { it.apkPath == apkPath }
+                ?: DexAnchorIndex(apkPath).also { anchorIndex = it }
+            index.classNamesNear(needles, windowBytes)
+        }.getOrElse {
+            searchIncomplete = true
+            ModuleLog.gearhead("GH-DRIVE-010", "dex anchor scan failed: ${it.message}", always = true)
+            emptyList()
         }
-        return names.toList()
-    }
 
     fun invalidate(context: Context? = resolveHostContext()) {
         cached = null
@@ -2299,6 +2261,7 @@ object GearheadSignatureDiscovery {
                         }
                     }
                 }.onFailure { error ->
+                    searchIncomplete = true
                     ModuleLog.gearhead(
                         "GH-DRIVE-010",
                         "apk dex extract failed ${File(path).name}: ${error.message}",

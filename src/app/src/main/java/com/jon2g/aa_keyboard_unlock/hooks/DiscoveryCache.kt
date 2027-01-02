@@ -24,6 +24,7 @@ object DiscoveryCache {
     private const val KEY_FINGERPRINT = "fingerprint"
     private const val KEY_PAYLOAD = "payload"
     private const val KEY_SCHEMA = "schema"
+    private const val KEY_SEARCHED_ON = "searched_on"
 
     enum class Namespace(val key: String) {
         GEARHEAD("gearhead"),
@@ -82,6 +83,7 @@ object DiscoveryCache {
         namespace: Namespace,
         fingerprint: String,
         payload: CachePayload,
+        searchComplete: Boolean = false,
     ) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val prefix = namespace.key
@@ -89,8 +91,17 @@ object DiscoveryCache {
             .putInt("${prefix}_$KEY_SCHEMA", SCHEMA_VERSION)
             .putString("${prefix}_$KEY_FINGERPRINT", fingerprint)
             .putString("${prefix}_$KEY_PAYLOAD", encode(payload))
+            .putString("${prefix}_$KEY_SEARCHED_ON", if (searchComplete) Build.FINGERPRINT else null)
             .apply()
     }
+
+    /**
+     * True when the entry [load] returns already went through every search on this OS build, so
+     * its missing targets are known to be absent. An OS update can add the APIs they refer to.
+     */
+    fun isSearchComplete(context: Context, namespace: Namespace): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("${namespace.key}_$KEY_SEARCHED_ON", null) == Build.FINGERPRINT
 
     fun clear(context: Context, namespace: Namespace) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -99,6 +110,7 @@ object DiscoveryCache {
             .remove("${prefix}_$KEY_SCHEMA")
             .remove("${prefix}_$KEY_FINGERPRINT")
             .remove("${prefix}_$KEY_PAYLOAD")
+            .remove("${prefix}_$KEY_SEARCHED_ON")
             .apply()
     }
 
